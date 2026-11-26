@@ -18,6 +18,17 @@ jobs:
           cmake --build --preset windows-x64 --config Release
           cmake --install build_x64 --config Release --prefix dist
 
+      - name: Stage plugin DLL
+        shell: pwsh
+        run: |
+          Write-Host "=== dist contents ==="
+          Get-ChildItem dist -Recurse | ForEach-Object { Write-Host $_.FullName }
+          $dll = Get-ChildItem dist -Recurse -Filter *.dll | Select-Object -First 1
+          if (-not $dll) { throw "No plugin DLL found in dist" }
+          Write-Host "Using DLL: $($dll.FullName)"
+          New-Item -ItemType Directory -Force stage\obs-plugins\64bit | Out-Null
+          Copy-Item $dll.FullName stage\obs-plugins\64bit\playlink.dll
+
       - name: Download FFmpeg (with SRT support)
         shell: pwsh
         run: |
