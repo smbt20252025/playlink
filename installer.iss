@@ -23,8 +23,7 @@ CloseApplications=yes
 FinishedLabel=PlayLink was installed successfully.%n%nRestart OBS Studio, then open: View > Docks > PlayLink
 
 [Files]
-Source: "dist\obs-plugins\64bit\playlink.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion
-Source: "dist\data\obs-plugins\playlink\*"; DestDir: "{app}\data\obs-plugins\playlink"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "stage\obs-plugins\64bit\playlink.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion
 Source: "ffmpeg.exe"; DestDir: "{app}\data\obs-plugins\playlink"; Flags: ignoreversion
 
 [Code]
