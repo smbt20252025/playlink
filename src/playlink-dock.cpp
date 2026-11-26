@@ -205,7 +205,7 @@ void PlayLinkDock::startObsStream()
 	if (!running_)
 		return;
 	obs_frontend_streaming_start();
-	setStatus(QString::fromUtf8("الحالة: البث مباشر الآن"), COL_LIVE_TEXT, COL_LIVE_DOT);
+	setStatus(QString::fromUtf8("الحالة: متصل بالسيرفر"), COL_LIVE_TEXT, COL_LIVE_DOT);
 	setSpeed(QString::fromUtf8("سرعة الرفع: جاري القياس..."), COL_WAIT);
 }
 
