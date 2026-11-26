@@ -20,7 +20,7 @@
 #endif
 
 // ===== ألوان الواجهة (عدّلها هنا بسهولة) =====
-static const char *COL_LIVE_TEXT = "#ff3b3b"; // نص "البث مباشر الآن" - أحمر
+static const char *COL_LIVE_TEXT = "#00e676"; // نص "متصل بالسيرفر" - أحمر
 static const char *COL_LIVE_DOT = "#00e676";  // العلامة بجانبه - أخضر
 static const char *COL_IDLE_TEXT = "#ffffff";
 static const char *COL_IDLE_DOT = "#9e9e9e";
@@ -76,7 +76,7 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	speedLabel_->setAlignment(Qt::AlignCenter);
 	speedLabel_->setVisible(SHOW_SPEED);
 
-	startBtn_ = new QPushButton(QString::fromUtf8("▶ تشغيل البث"), this);
+	startBtn_ = new QPushButton(QString::fromUtf8("▶ بدء البث"), this);
 	startBtn_->setObjectName("startBtn");
 	startBtn_->setCursor(Qt::PointingHandCursor);
 	stopBtn_ = new QPushButton(QString::fromUtf8("■ إيقاف البث"), this);
