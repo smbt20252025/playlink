@@ -2,9 +2,12 @@
 #include <QWidget>
 #include <QProcess>
 #include <QString>
+#include <QPixmap>
+#include <QSize>
 
 class QLabel;
 class QPushButton;
+class QPaintEvent;
 
 class PlayLinkDock : public QWidget {
 	Q_OBJECT
@@ -14,6 +17,9 @@ public:
 
 public slots:
 	void onObsStreamingStopped();
+
+protected:
+	void paintEvent(QPaintEvent *event) override;
 
 private slots:
 	void startBroadcast();
@@ -25,6 +31,8 @@ private slots:
 private:
 	void setUiRunning(bool running);
 	void setLocalRtmpService();
+	void setStatus(const QString &text, const QString &textColor, const QString &dotColor);
+	void setSpeed(const QString &text, const QString &color);
 
 	QProcess *relay_ = nullptr;
 	QLabel *statusLabel_ = nullptr;
@@ -33,4 +41,8 @@ private:
 	QPushButton *stopBtn_ = nullptr;
 	QString statsBuf_;
 	bool running_ = false;
+
+	QPixmap bg_;
+	QPixmap bgScaled_;
+	QSize bgScaledFor_;
 };

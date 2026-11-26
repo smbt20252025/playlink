@@ -11,11 +11,26 @@
 #include <QMessageBox>
 #include <QTimer>
 #include <QFileInfo>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QRegularExpression>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
+
+// ===== ألوان الواجهة (عدّلها هنا بسهولة) =====
+static const char *COL_LIVE_TEXT = "#ff3b3b"; // نص "البث مباشر الآن" - أحمر
+static const char *COL_LIVE_DOT = "#00e676";  // العلامة بجانبه - أخضر
+static const char *COL_IDLE_TEXT = "#ffffff";
+static const char *COL_IDLE_DOT = "#9e9e9e";
+static const char *COL_WAIT = "#ffca28";
+static const char *COL_SPEED_OK = "#00e676";
+static const char *COL_SPEED_IDLE = "#b0bec5";
+// إظهار مؤشر سرعة الرفع؟ (false = مخفي، true = ظاهر)
+static const bool SHOW_SPEED = false;
+// شفافية الطبقة السوداء فوق الخلفية (0 = بدون، 255 = أسود كامل)
+static const int BG_OVERLAY_ALPHA = 110;
 
 static QString ffmpegPath()
 {
@@ -27,15 +42,46 @@ static QString ffmpegPath()
 
 PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 {
-	auto *lay = new QVBoxLayout(this);
+	bg_.load(":/playlink/background.png");
 
-	statusLabel_ = new QLabel(QString::fromUtf8("الحالة: جاهز ⚪"), this);
+	setStyleSheet(R"(
+		QLabel { background: transparent; }
+		#statusLabel { font-size: 15px; font-weight: bold; }
+		#speedLabel {
+			font-family: Consolas, monospace; font-size: 13px; font-weight: bold;
+			background: rgba(35, 39, 46, 190);
+			border: 1px solid #323842; border-radius: 6px; padding: 8px;
+		}
+		QPushButton {
+			color: white; border: none; border-radius: 6px;
+			padding: 10px; font-weight: bold; font-size: 13px;
+		}
+		#startBtn { background: #28a745; }
+		#startBtn:disabled { background: #2e5939; color: #8aa; }
+		#stopBtn { background: #dc3545; }
+		#stopBtn:disabled { background: #6c343a; color: #a88; }
+	)");
+
+	auto *lay = new QVBoxLayout(this);
+	lay->setContentsMargins(12, 12, 12, 12);
+	lay->setSpacing(10);
+
+	statusLabel_ = new QLabel(this);
+	statusLabel_->setObjectName("statusLabel");
+	statusLabel_->setTextFormat(Qt::RichText);
 	statusLabel_->setAlignment(Qt::AlignCenter);
-	speedLabel_ = new QLabel(QString::fromUtf8("سرعة الرفع: 0.0 kbits/s"), this);
+
+	speedLabel_ = new QLabel(this);
+	speedLabel_->setObjectName("speedLabel");
 	speedLabel_->setAlignment(Qt::AlignCenter);
+	speedLabel_->setVisible(SHOW_SPEED);
 
 	startBtn_ = new QPushButton(QString::fromUtf8("▶ تشغيل البث"), this);
+	startBtn_->setObjectName("startBtn");
+	startBtn_->setCursor(Qt::PointingHandCursor);
 	stopBtn_ = new QPushButton(QString::fromUtf8("■ إيقاف البث"), this);
+	stopBtn_->setObjectName("stopBtn");
+	stopBtn_->setCursor(Qt::PointingHandCursor);
 	stopBtn_->setEnabled(false);
 
 	auto *row = new QHBoxLayout();
@@ -46,6 +92,9 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	lay->addWidget(speedLabel_);
 	lay->addLayout(row);
 	lay->addStretch();
+
+	setStatus(QString::fromUtf8("الحالة: جاهز"), COL_IDLE_TEXT, COL_IDLE_DOT);
+	setSpeed(QString::fromUtf8("سرعة الرفع: 0.0 kbits/s"), COL_SPEED_IDLE);
 
 	connect(startBtn_, &QPushButton::clicked, this, &PlayLinkDock::startBroadcast);
 	connect(stopBtn_, &QPushButton::clicked, this, &PlayLinkDock::stopBroadcast);
@@ -58,6 +107,37 @@ PlayLinkDock::~PlayLinkDock()
 		relay_->kill();
 		relay_->waitForFinished(1000);
 	}
+}
+
+// رسم الخلفية الخاصة
+void PlayLinkDock::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	if (!bg_.isNull()) {
+		if (bgScaledFor_ != size()) {
+			bgScaled_ = bg_.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+			bgScaledFor_ = size();
+		}
+		const int x = (width() - bgScaled_.width()) / 2;
+		const int y = (height() - bgScaled_.height()) / 2;
+		p.drawPixmap(x, y, bgScaled_);
+	} else {
+		p.fillRect(rect(), QColor("#181a1f"));
+	}
+	p.fillRect(rect(), QColor(0, 0, 0, BG_OVERLAY_ALPHA));
+}
+
+// نص بلون + نقطة بلون مختلف بجانبه
+void PlayLinkDock::setStatus(const QString &text, const QString &textColor, const QString &dotColor)
+{
+	statusLabel_->setText(QString("<span style=\"color:%1;\">%2</span> <span style=\"color:%3; font-size:20px;\">●</span>")
+				      .arg(textColor, text.toHtmlEscaped(), dotColor));
+}
+
+void PlayLinkDock::setSpeed(const QString &text, const QString &color)
+{
+	speedLabel_->setText(text);
+	speedLabel_->setStyleSheet(QString("color:%1;").arg(color));
 }
 
 // OBS يعرض الخدمة كـ "Custom" / RTMP على 127.0.0.1 فقط
@@ -114,7 +194,7 @@ void PlayLinkDock::startBroadcast()
 
 	running_ = true;
 	setUiRunning(true);
-	statusLabel_->setText(QString::fromUtf8("الحالة: جاري الاتصال..."));
+	setStatus(QString::fromUtf8("الحالة: جاري الاتصال..."), COL_WAIT, COL_WAIT);
 
 	// مهلة ليبدأ FFmpeg بالاستماع قبل أن يبدأ OBS الإرسال
 	QTimer::singleShot(1500, this, &PlayLinkDock::startObsStream);
@@ -125,8 +205,8 @@ void PlayLinkDock::startObsStream()
 	if (!running_)
 		return;
 	obs_frontend_streaming_start();
-	statusLabel_->setText(QString::fromUtf8("الحالة: البث مباشر الآن 🔴"));
-	speedLabel_->setText(QString::fromUtf8("سرعة الرفع: جاري القياس..."));
+	setStatus(QString::fromUtf8("الحالة: البث مباشر الآن"), COL_LIVE_TEXT, COL_LIVE_DOT);
+	setSpeed(QString::fromUtf8("سرعة الرفع: جاري القياس..."), COL_WAIT);
 }
 
 void PlayLinkDock::readStats()
@@ -143,7 +223,7 @@ void PlayLinkDock::readStats()
 	while (it.hasNext())
 		last = it.next().captured(1);
 	if (!last.isEmpty())
-		speedLabel_->setText(QString::fromUtf8("سرعة الرفع: ") + last);
+		setSpeed(QString::fromUtf8("سرعة الرفع: ") + last, COL_SPEED_OK);
 }
 
 void PlayLinkDock::onRelayFinished(int, QProcess::ExitStatus)
@@ -174,8 +254,8 @@ void PlayLinkDock::stopBroadcast()
 	}
 	statsBuf_.clear();
 
-	statusLabel_->setText(QString::fromUtf8("الحالة: البث متوقف ⚪"));
-	speedLabel_->setText(QString::fromUtf8("سرعة الرفع: 0.0 kbits/s"));
+	setStatus(QString::fromUtf8("الحالة: البث متوقف"), COL_IDLE_TEXT, COL_IDLE_DOT);
+	setSpeed(QString::fromUtf8("سرعة الرفع: 0.0 kbits/s"), COL_SPEED_IDLE);
 	setUiRunning(false);
 }
 
