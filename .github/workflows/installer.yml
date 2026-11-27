@@ -1,73 +1,44 @@
 
-name: Build Installer
+name: Format PLAYLINK Source
 
 on:
-  push:
-    branches: [main, master]
   workflow_dispatch:
+  push:
+    paths:
+      - 'src/playlink-dock.cpp'
+
+permissions:
+  contents: write
 
 jobs:
-  installer:
-    runs-on: windows-2022
+  format:
+    runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Clean previous build files
-        shell: pwsh
-        run: |
-          Remove-Item build_x64 -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item stage -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item PlayLink-Setup.exe -Force -ErrorAction SilentlyContinue
-
-      - name: Check server.json exists
-        shell: pwsh
-        run: |
-          if (-not (Test-Path server.json)) {
-            throw "server.json is missing from the repository root"
-          }
-
-      - name: Build plugin
-        shell: pwsh
-        run: |
-          cmake --preset windows-x64
-          cmake --build --preset windows-x64 --config Release
-          cmake --install build_x64 --config Release --prefix dist
-
-      - name: Stage plugin DLL
-        shell: pwsh
-        run: |
-          Write-Host "=== dist contents ==="
-          Get-ChildItem dist -Recurse | ForEach-Object { Write-Host $_.FullName }
-
-          $dll = Get-ChildItem dist -Recurse -Filter *.dll | Select-Object -First 1
-
-          if (-not $dll) {
-            throw "No plugin DLL found in dist"
-          }
-
-          Write-Host "Using DLL: $($dll.FullName)"
-
-          New-Item -ItemType Directory -Force stage\obs-plugins\64bit | Out-Null
-
-          Copy-Item $dll.FullName stage\obs-plugins\64bit\playlink.dll -Force
-
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-
-      - name: Build installer
-        shell: pwsh
-        run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
-
-          if (-not (Test-Path PlayLink-Setup.exe)) {
-            throw "Installer was not created"
-          }
-
-      - uses: actions/upload-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          name: PlayLink-Setup
-          path: PlayLink-Setup.exe
+          ref: ${{ github.ref_name }}
+
+      - name: Install clang-format-19
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-19
+
+      - name: Format playlink-dock.cpp
+        run: |
+          clang-format-19 -i src/playlink-dock.cpp
+
+      - name: Commit formatting changes
+        run: |
+          if git diff --quiet; then
+            echo "No formatting changes needed"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add src/playlink-dock.cpp
+          git commit -m "Auto format playlink-dock.cpp"
+          git push
