@@ -11,6 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check server.json exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path server.json)) { throw "server.json is missing from the repository root" }
+
       - name: Build plugin
         shell: pwsh
         run: |
@@ -28,14 +33,6 @@ jobs:
           Write-Host "Using DLL: $($dll.FullName)"
           New-Item -ItemType Directory -Force stage\obs-plugins\64bit | Out-Null
           Copy-Item $dll.FullName stage\obs-plugins\64bit\playlink.dll
-
-      - name: Download FFmpeg (with SRT support)
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_tmp
-          $f = Get-ChildItem ffmpeg_tmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          Copy-Item $f.FullName ffmpeg.exe
 
       - name: Install Inno Setup
         shell: pwsh
