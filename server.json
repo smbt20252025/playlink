@@ -1,0 +1,6 @@
+{
+  "ip": "YOUR_SERVER_IP",
+  "port": "4000",
+  "key": "YOUR_STREAM_KEY",
+  "latency_ms": 2750
+}

@@ -2,7 +2,7 @@
 [Setup]
 AppId={{8F3A2C1E-5B7D-4E92-A6C4-1D0F9B7E3A58}
 AppName=PlayLink for OBS
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=PlayLink
 DefaultDirName={code:GetObsDir}
 DisableProgramGroupPage=yes
@@ -22,9 +22,13 @@ CloseApplications=yes
 [Messages]
 FinishedLabel=PlayLink was installed successfully.%n%nRestart OBS Studio, then open: View > Docks > PlayLink
 
+[InstallDelete]
+; حذف ffmpeg.exe من النسخة القديمة
+Type: files; Name: "{app}\data\obs-plugins\playlink\ffmpeg.exe"
+
 [Files]
 Source: "stage\obs-plugins\64bit\playlink.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion
-Source: "ffmpeg.exe"; DestDir: "{app}\data\obs-plugins\playlink"; Flags: ignoreversion
+Source: "server.json"; DestDir: "{app}\data\obs-plugins\playlink"; Flags: ignoreversion
 
 [Code]
 function GetObsDir(Param: String): String;

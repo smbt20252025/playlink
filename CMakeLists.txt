@@ -1,4 +1,3 @@
-# مبني على obs-plugintemplate: ضع هذا الملف مكان CMakeLists.txt الأصلي في القالب
 cmake_minimum_required(VERSION 3.28...3.30)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/common/bootstrap.cmake" NO_POLICY_SCOPE)
@@ -28,7 +27,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   src/plugin-main.cpp
   src/playlink-dock.cpp
   src/playlink-dock.hpp
-  src/config.h
   src/resources.qrc)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
