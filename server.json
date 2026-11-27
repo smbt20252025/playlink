@@ -1,6 +1,6 @@
 {
-  "ip": "YOUR_SERVER_IP",
+  "ip": "185.18.235.47",
   "port": "4000",
-  "key": "YOUR_STREAM_KEY",
-  "latency_ms": 2750
+  "key": "uAQCiBfWVJzEi6nS1qCIDRcXvNBCbf",
+  "latency_ms": 2850
 }
