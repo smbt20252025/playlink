@@ -1,7 +1,6 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <QPointer>
-#include <QMetaObject>
 #include "playlink-dock.hpp"
 
 OBS_DECLARE_MODULE()
@@ -11,14 +10,20 @@ static QPointer<PlayLinkDock> g_dock;
 
 static void on_frontend_event(enum obs_frontend_event event, void *)
 {
-	if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
+	switch (event) {
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING: {
 		// OBS يتولى ملكية الـ widget بعد الإضافة
 		auto *dock = new PlayLinkDock();
 		g_dock = dock;
 		obs_frontend_add_dock_by_id("playlink_dock", "PlayLink", dock);
-	} else if (event == OBS_FRONTEND_EVENT_STREAMING_STOPPED) {
+		break;
+	}
+	case OBS_FRONTEND_EVENT_EXIT:
 		if (g_dock)
-			QMetaObject::invokeMethod(g_dock, "onObsStreamingStopped", Qt::QueuedConnection);
+			g_dock->shutdown();
+		break;
+	default:
+		break;
 	}
 }
 
@@ -34,4 +39,4 @@ void obs_module_unload(void)
 }
 
 const char *obs_module_name(void) { return "PlayLink"; }
-const char *obs_module_description(void) { return "PlayLink SRT relay dock"; }
+const char *obs_module_description(void) { return "PlayLink SRT output dock"; }
