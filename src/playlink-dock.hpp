@@ -60,6 +60,13 @@ private:
 	qint64 lastTickMs_ = 0;
 	uint64_t lastBytes_ = 0;
 
+	// قياس جودة الاتصال
+	int targetKbps_ = 0;       // البت ريت المستهدف (فيديو + صوت)، 0 = لا يُستخدم
+	int lastTotal_ = 0;        // آخر عدد إطارات
+	int lastDropped_ = 0;      // آخر عدد إطارات مفقودة
+	double kbpsHist_[4] = {0, 0, 0, 0};
+	int histCount_ = 0;
+
 	QPixmap bg_;
 	QPixmap bgScaled_;
 	QSize bgScaledFor_;

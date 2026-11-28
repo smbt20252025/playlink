@@ -2,7 +2,6 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
-#include <util/config-file.h>
 
 #include <QLabel>
 #include <QPushButton>
@@ -27,8 +26,14 @@ static const char *COL_IDLE_DOT = "#9e9e9e";
 static const char *COL_WAIT = "#ffca28";
 static const int BG_OVERLAY_ALPHA = 110;
 // إظهار معدل الرفع (kb/s) بجانب مؤشر الإشارة؟
-static const bool SHOW_BITRATE = false;
+static const bool SHOW_BITRATE = true;
 static const int STATS_INTERVAL_MS = 1000;
+// حدود تقييم الاتصال
+static const int WARMUP_SEC = 6;           // تجاهل أول ثواني البث
+static const double RATIO_WARN = 0.85;     // أقل من 85% من البت ريت المطلوب = متوسط (أصفر)
+static const double RATIO_BAD = 0.60;      // أقل من 60% = سيئ (أحمر)
+static const double DROP_WARN_PCT = 1.0;   // إطارات مفقودة % خلال آخر ثانية
+static const double DROP_BAD_PCT = 5.0;
 
 // ===================== مؤشر جودة الاتصال (مثل شريط حالة OBS) =====================
 class SignalBars : public QWidget {
@@ -319,6 +324,10 @@ bool PlayLinkDock::createOutput(QString &err)
 	const QString url = QString("srt://%1:%2?streamid=%3&latency=%4&mode=caller")
 				    .arg(sc.ip, sc.port, sc.key)
 				    .arg(sc.latencyMs * 1000);
+	// البت ريت المستهدف لمقارنته بالمُرسل فعلياً (فقط في وضع CBR)
+	const bool cbr = QString::fromUtf8(obs_data_get_string(vs, "rate_control")).toUpper() == "CBR";
+	targetKbps_ = cbr ? (int)obs_data_get_int(vs, "bitrate") + abit : 0;
+
 	obs_data_t *ss = obs_data_create();
 	obs_data_set_string(ss, "server", url.toUtf8().constData());
 	obs_data_set_string(ss, "key", "");
@@ -426,6 +435,9 @@ void PlayLinkDock::onOutputStarted()
 	elapsed_.start();
 	lastTickMs_ = 0;
 	lastBytes_ = 0;
+	lastTotal_ = 0;
+	lastDropped_ = 0;
+	histCount_ = 0;
 	statsTimer_->start();
 	updateStats();
 }
@@ -451,30 +463,57 @@ void PlayLinkDock::updateStats()
 				    .arg((s / 60) % 60, 2, 10, QChar('0'))
 				    .arg(s % 60, 2, 10, QChar('0')));
 
+	// --- معدل الرفع الفعلي (متوسط آخر 4 ثواني لتنعيم القراءة) ---
 	const uint64_t bytes = obs_output_get_total_bytes(output_);
 	const qint64 dt = ms - lastTickMs_;
 	if (dt > 0 && bytes >= lastBytes_) {
 		const double kbps = (double)(bytes - lastBytes_) * 8.0 / (double)dt; // بت/مللي ثانية = kb/s
-		bitrateLabel_->setText(QString("%1 kb/s").arg((int)kbps));
+		kbpsHist_[histCount_ % 4] = kbps;
+		++histCount_;
 	}
 	lastBytes_ = bytes;
 	lastTickMs_ = ms;
 
+	const int n = histCount_ < 4 ? histCount_ : 4;
+	double avg = 0;
+	for (int i = 0; i < n; ++i)
+		avg += kbpsHist_[i];
+	if (n > 0)
+		avg /= n;
+	bitrateLabel_->setText(QString("%1 kb/s").arg((int)avg));
+
+	// --- الإطارات المفقودة خلال آخر ثانية فقط (وليس التراكمي) ---
 	const int total = obs_output_get_total_frames(output_);
 	const int dropped = obs_output_get_frames_dropped(output_);
-	const double pct = total > 0 ? dropped * 100.0 / total : 0.0;
+	const int dTotal = total - lastTotal_;
+	const int dDropped = dropped - lastDropped_;
+	lastTotal_ = total;
+	lastDropped_ = dropped;
+	const double dropPct = dTotal > 0 ? dDropped * 100.0 / dTotal : 0.0;
 	const float cong = obs_output_get_congestion(output_);
 
-	int lit = 5;
-	QColor col("#00e676"); // أخضر: ممتاز
-	if (pct >= 5.0 || cong >= 0.5f) {
-		lit = 2;
-		col = QColor("#ff5252"); // أحمر: سيئ
-	} else if (pct >= 1.0 || cong >= 0.2f) {
-		lit = 3;
-		col = QColor("#ffca28"); // أصفر: متوسط
+	// 0 = ممتاز، 1 = متوسط، 2 = سيئ
+	int level = 0;
+	if (dropPct >= DROP_BAD_PCT || cong >= 0.5f)
+		level = 2;
+	else if (dropPct >= DROP_WARN_PCT || cong >= 0.2f)
+		level = 1;
+
+	// نزول البت ريت الفعلي عن المطلوب = الشبكة لا تستوعب البث
+	if (s >= WARMUP_SEC && n >= 4 && targetKbps_ > 0) {
+		const double ratio = avg / targetKbps_;
+		if (ratio < RATIO_BAD)
+			level = 2;
+		else if (ratio < RATIO_WARN && level < 1)
+			level = 1;
 	}
-	bars_->setState(lit, col);
+
+	if (level == 2)
+		bars_->setState(2, QColor("#ff5252")); // أحمر: سيئ
+	else if (level == 1)
+		bars_->setState(3, QColor("#ffca28")); // أصفر: متوسط
+	else
+		bars_->setState(5, QColor("#00e676")); // أخضر: ممتاز
 }
 
 void PlayLinkDock::stopBroadcast()
