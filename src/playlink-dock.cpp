@@ -4,6 +4,9 @@
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
 #include <util/bmem.h>
+#include <util/base.h>
+#include <util/platform.h>
+#include <obs-config.h>
 
 #include <QLabel>
 #include <QPushButton>
@@ -140,17 +143,41 @@ static QString resolveVideoEncoder(const QString &name)
 // مجلد البروفايل الحالي (لقراءة streamEncoder.json في الوضع المتقدم)
 static QString currentProfileDir()
 {
+	QString baseDir;
+	if (char *bp = os_get_config_path_ptr("obs-studio/basic/profiles")) {
+		baseDir = QString::fromUtf8(bp);
+		bfree(bp);
+	} else {
+		baseDir = qEnvironmentVariable("APPDATA") + "/obs-studio/basic/profiles";
+	}
+	QDir base(baseDir);
+
+	// 1) الطريقة الأدق: اسم مجلد البروفايل المحفوظ في إعدادات OBS نفسها
+#if defined(LIBOBS_API_MAJOR_VER) && LIBOBS_API_MAJOR_VER >= 31
+	config_t *g = obs_frontend_get_user_config();
+#else
+	config_t *g = obs_frontend_get_global_config();
+#endif
+	if (g) {
+		const QString d = QString::fromUtf8(config_get_string(g, "Basic", "ProfileDir"));
+		if (!d.isEmpty() && base.exists(d))
+			return base.filePath(d);
+	}
+
+	// 2) احتياط: البحث بالاسم داخل basic.ini
 	char *n = obs_frontend_get_current_profile();
 	const QString name = QString::fromUtf8(n);
 	bfree(n);
 
-	QDir base(qEnvironmentVariable("APPDATA") + "/obs-studio/basic/profiles");
 	const auto dirs = base.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
 	for (const QFileInfo &fi : dirs) {
 		QSettings ini(fi.filePath() + "/basic.ini", QSettings::IniFormat);
 		if (ini.value("General/Name").toString() == name)
 			return fi.filePath();
 	}
+	// 3) احتياط أخير: اسم المجلد = اسم البروفايل
+	if (base.exists(name))
+		return base.filePath(name);
 	return QString();
 }
 
@@ -291,17 +318,40 @@ bool PlayLinkDock::createOutput(QString &err)
 		obs_data_set_int(vs, "bitrate", vbit);
 		obs_data_set_string(vs, "rate_control", "CBR");
 		obs_data_set_int(vs, "keyint_sec", 2);
+		const bool useAdv = config_get_bool(cfg, "SimpleOutput", "UseAdvanced");
+		const QString prof = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Profile"));
+		const QString custom = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "x264Settings"));
 		if (vid == "obs_x264") {
 			QString preset = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Preset"));
 			if (preset.isEmpty())
 				preset = "veryfast";
 			obs_data_set_string(vs, "preset", preset.toUtf8().constData());
+			if (useAdv && !prof.isEmpty())
+				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
+			if (useAdv && !custom.isEmpty())
+				obs_data_set_string(vs, "x264opts", custom.toUtf8().constData());
+		} else if (vid.contains("nvenc")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "NVENCPreset2"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "preset2", pr.toUtf8().constData());
+			if (useAdv && !prof.isEmpty())
+				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
+		} else if (vid.contains("qsv")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "QSVPreset"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "target_usage", pr.toUtf8().constData());
+		} else if (vid.contains("amf")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "AMDPreset"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "preset", pr.toUtf8().constData());
 		}
 	} else {
 		vid = resolveVideoEncoder(QString::fromUtf8(config_get_string(cfg, "AdvOut", "Encoder")));
 		const QString dir = currentProfileDir();
 		if (!dir.isEmpty())
 			vs = obs_data_create_from_json_file((dir + "/streamEncoder.json").toUtf8().constData());
+		blog(LOG_INFO, "[PlayLink] advanced mode: profileDir='%s' streamEncoder.json=%s", dir.toUtf8().constData(),
+		     vs ? "loaded" : "NOT FOUND (using defaults)");
 		if (!vs) {
 			vs = obs_data_create();
 			obs_data_set_int(vs, "bitrate", 2500);
@@ -326,10 +376,6 @@ bool PlayLinkDock::createOutput(QString &err)
 	const QString url = QString("srt://%1:%2?streamid=%3&latency=%4&mode=caller")
 				    .arg(sc.ip, sc.port, sc.key)
 				    .arg(sc.latencyMs * 1000);
-	// البت ريت المستهدف لمقارنته بالمُرسل فعلياً (فقط في وضع CBR)
-	const bool cbr = QString::fromUtf8(obs_data_get_string(vs, "rate_control")).toUpper() == "CBR";
-	targetKbps_ = cbr ? (int)obs_data_get_int(vs, "bitrate") + abit : 0;
-
 	obs_data_t *ss = obs_data_create();
 	obs_data_set_string(ss, "server", url.toUtf8().constData());
 	obs_data_set_string(ss, "key", "");
@@ -342,6 +388,19 @@ bool PlayLinkDock::createOutput(QString &err)
 
 	venc_ = obs_video_encoder_create(vid.toUtf8().constData(), "playlink_video", vs, nullptr);
 	obs_data_release(vs);
+
+	// الإعدادات الفعلية للمرمّز (بعد دمج القيم الافتراضية) + البت ريت المستهدف
+	targetKbps_ = 0;
+	if (venc_) {
+		obs_data_t *eff = obs_encoder_get_settings(venc_);
+		const int vb = (int)obs_data_get_int(eff, "bitrate");
+		const QString rc = QString::fromUtf8(obs_data_get_string(eff, "rate_control")).toUpper();
+		blog(LOG_INFO, "[PlayLink] encoder=%s bitrate=%d rate_control=%s audio=%s abitrate=%d", vid.toUtf8().constData(), vb,
+		     rc.toUtf8().constData(), aid.toUtf8().constData(), abit);
+		if (rc == "CBR")
+			targetKbps_ = vb + abit;
+		obs_data_release(eff);
+	}
 
 	obs_data_t *as = obs_data_create();
 	obs_data_set_int(as, "bitrate", abit);
