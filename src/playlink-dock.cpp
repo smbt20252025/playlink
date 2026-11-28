@@ -48,15 +48,15 @@ static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال
 static const double DROP_BAD_PCT = 5.0;
 
 // ===== إعدادات نظام التنبيه والمراقبة =====
-static const int WINDOW_SEC = 5;             // نافذة حساب نسبة الفقد (آخر 5 ثوانٍ بدل ثانية واحدة)
-static const int ALERT_ENTER_TICKS = 2;      // عدد الثواني السيئة المتتالية قبل ظهور الإنذار
-static const int ALERT_EXIT_TICKS = 5;       // عدد الثواني الجيدة المتتالية قبل اختفائه
-static const int ALERT_COOLDOWN_MS = 30000;  // أقل فترة بين صوتين/إشعارين
-static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
+static const int WINDOW_SEC = 5;            // نافذة حساب نسبة الفقد (آخر 5 ثوانٍ بدل ثانية واحدة)
+static const int ALERT_ENTER_TICKS = 2;     // عدد الثواني السيئة المتتالية قبل ظهور الإنذار
+static const int ALERT_EXIT_TICKS = 5;      // عدد الثواني الجيدة المتتالية قبل اختفائه
+static const int ALERT_COOLDOWN_MS = 30000; // أقل فترة بين صوتين/إشعارين
+static const bool AUTO_RECONNECT = true;    // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;        // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
-static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int GRAPH_N = 60;              // عدد الثواني في الرسم البياني
 static const char *COL_OK = "#00e676";
 static const char *COL_ERR = "#ff5252";
 static const char *COL_INFO = "#cfd8dc";
@@ -139,8 +139,12 @@ protected:
 
 		const int c = kbps_.size();
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
-		auto Y = [&](double v) { return r.bottom() - 2 - (v / maxV) * (r.height() - 6); };
+		auto X = [&](int i) {
+			return r.right() - (c - 1 - i) * step;
+		};
+		auto Y = [&](double v) {
+			return r.bottom() - 2 - (v / maxV) * (r.height() - 6);
+		};
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -171,7 +175,8 @@ protected:
 		f.setPixelSize(10);
 		p.setFont(f);
 		p.setPen(QColor(255, 255, 255, 130));
-		p.drawText(QRectF(r.left() + 4, r.top() + 2, r.width() - 8, 12), Qt::AlignLeft, QString("%1 kb/s").arg((int)maxV));
+		p.drawText(QRectF(r.left() + 4, r.top() + 2, r.width() - 8, 12), Qt::AlignLeft,
+			   QString("%1 kb/s").arg((int)maxV));
 		p.drawText(QRectF(r.left() + 4, r.top() + 2, r.width() - 8, 12), Qt::AlignRight, "60s");
 	}
 
@@ -895,11 +900,9 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
-			  .arg(delay)
-			  .arg(reconnectAttempt_)
-			  .arg(RECONNECT_MAX),
-		  COL_WAIT, COL_WAIT);
+	setStatus(
+		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
+		COL_WAIT, COL_WAIT);
 	setBanner(2, ar("⚠ انقطع الاتصال — جاري إعادة المحاولة"));
 	logEvent(ar("إعادة المحاولة خلال %1ث (%2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX), COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
