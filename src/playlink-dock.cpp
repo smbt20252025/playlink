@@ -2,6 +2,7 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <util/config-file.h>
 
 #include <QLabel>
 #include <QPushButton>
