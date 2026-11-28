@@ -34,10 +34,10 @@ static const int BG_OVERLAY_ALPHA = 110;
 static const bool SHOW_BITRATE = true;
 static const int STATS_INTERVAL_MS = 1000;
 // حدود تقييم الاتصال
-static const int WARMUP_SEC = 6;           // تجاهل أول ثواني البث
-static const double RATIO_WARN = 0.85;     // أقل من 85% من البت ريت المطلوب = متوسط (أصفر)
-static const double RATIO_BAD = 0.60;      // أقل من 60% = سيئ (أحمر)
-static const double DROP_WARN_PCT = 1.0;   // إطارات مفقودة % خلال آخر ثانية
+static const int WARMUP_SEC = 6;         // تجاهل أول ثواني البث
+static const double RATIO_WARN = 0.85;   // أقل من 85% من البت ريت المطلوب = متوسط (أصفر)
+static const double RATIO_BAD = 0.60;    // أقل من 60% = سيئ (أحمر)
+static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال آخر ثانية
 static const double DROP_BAD_PCT = 5.0;
 
 // ===================== مؤشر جودة الاتصال (مثل شريط حالة OBS) =====================
@@ -275,8 +275,9 @@ void PlayLinkDock::paintEvent(QPaintEvent *)
 
 void PlayLinkDock::setStatus(const QString &text, const QString &textColor, const QString &dotColor)
 {
-	statusLabel_->setText(QString("<span style=\"color:%1;\">%2</span> <span style=\"color:%3; font-size:20px;\">●</span>")
-				      .arg(textColor, text.toHtmlEscaped(), dotColor));
+	statusLabel_->setText(
+		QString("<span style=\"color:%1;\">%2</span> <span style=\"color:%3; font-size:20px;\">●</span>")
+			.arg(textColor, text.toHtmlEscaped(), dotColor));
 }
 
 void PlayLinkDock::setUiRunning(bool r)
@@ -350,8 +351,8 @@ bool PlayLinkDock::createOutput(QString &err)
 		const QString dir = currentProfileDir();
 		if (!dir.isEmpty())
 			vs = obs_data_create_from_json_file((dir + "/streamEncoder.json").toUtf8().constData());
-		blog(LOG_INFO, "[PlayLink] advanced mode: profileDir='%s' streamEncoder.json=%s", dir.toUtf8().constData(),
-		     vs ? "loaded" : "NOT FOUND (using defaults)");
+		blog(LOG_INFO, "[PlayLink] advanced mode: profileDir='%s' streamEncoder.json=%s",
+		     dir.toUtf8().constData(), vs ? "loaded" : "NOT FOUND (using defaults)");
 		if (!vs) {
 			vs = obs_data_create();
 			obs_data_set_int(vs, "bitrate", 2500);
@@ -395,8 +396,8 @@ bool PlayLinkDock::createOutput(QString &err)
 		obs_data_t *eff = obs_encoder_get_settings(venc_);
 		const int vb = (int)obs_data_get_int(eff, "bitrate");
 		const QString rc = QString::fromUtf8(obs_data_get_string(eff, "rate_control")).toUpper();
-		blog(LOG_INFO, "[PlayLink] encoder=%s bitrate=%d rate_control=%s audio=%s abitrate=%d", vid.toUtf8().constData(), vb,
-		     rc.toUtf8().constData(), aid.toUtf8().constData(), abit);
+		blog(LOG_INFO, "[PlayLink] encoder=%s bitrate=%d rate_control=%s audio=%s abitrate=%d",
+		     vid.toUtf8().constData(), vb, rc.toUtf8().constData(), aid.toUtf8().constData(), abit);
 		if (rc == "CBR")
 			targetKbps_ = vb + abit;
 		obs_data_release(eff);
