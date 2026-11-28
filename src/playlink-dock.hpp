@@ -3,11 +3,15 @@
 #include <QString>
 #include <QPixmap>
 #include <QSize>
+#include <QElapsedTimer>
+#include <cstdint>
 #include <obs.h>
 
 class QLabel;
 class QPushButton;
 class QPaintEvent;
+class QTimer;
+class SignalBars;
 
 class PlayLinkDock : public QWidget {
 	Q_OBJECT
@@ -26,11 +30,13 @@ private slots:
 	void stopBroadcast();
 	void onOutputStarted();
 	void onOutputStopped(int code);
+	void updateStats();
 
 private:
 	bool createOutput(QString &err);
 	void destroyOutput();
 	void setUiRunning(bool running);
+	void resetStats();
 	void setStatus(const QString &text, const QString &textColor, const QString &dotColor);
 
 	static void sigStart(void *param, calldata_t *cd);
@@ -45,6 +51,14 @@ private:
 	QLabel *statusLabel_ = nullptr;
 	QPushButton *startBtn_ = nullptr;
 	QPushButton *stopBtn_ = nullptr;
+
+	SignalBars *bars_ = nullptr;
+	QLabel *timeLabel_ = nullptr;
+	QLabel *bitrateLabel_ = nullptr;
+	QTimer *statsTimer_ = nullptr;
+	QElapsedTimer elapsed_;
+	qint64 lastTickMs_ = 0;
+	uint64_t lastBytes_ = 0;
 
 	QPixmap bg_;
 	QPixmap bgScaled_;

@@ -2,7 +2,6 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
-#include <util/config-file.h>
 
 #include <QLabel>
 #include <QPushButton>
@@ -14,6 +13,8 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QMetaObject>
+#include <QTimer>
+#include <QColor>
 
 #include <cstring>
 
@@ -24,6 +25,37 @@ static const char *COL_IDLE_TEXT = "#ffffff";
 static const char *COL_IDLE_DOT = "#9e9e9e";
 static const char *COL_WAIT = "#ffca28";
 static const int BG_OVERLAY_ALPHA = 110;
+// إظهار معدل الرفع (kb/s) بجانب مؤشر الإشارة؟
+static const bool SHOW_BITRATE = false;
+static const int STATS_INTERVAL_MS = 1000;
+
+// ===================== مؤشر جودة الاتصال (مثل شريط حالة OBS) =====================
+class SignalBars : public QWidget {
+public:
+	explicit SignalBars(QWidget *parent = nullptr) : QWidget(parent) { setFixedSize(26, 18); }
+	void setState(int lit, const QColor &color)
+	{
+		lit_ = lit;
+		color_ = color;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		const int n = 5, w = 3, gap = 2;
+		for (int i = 0; i < n; ++i) {
+			const int h = 4 + i * 3;
+			const QColor c = (i < lit_) ? color_ : QColor(255, 255, 255, 70);
+			p.fillRect(i * (w + gap), height() - h, w, h, c);
+		}
+	}
+
+private:
+	int lit_ = 0;
+	QColor color_;
+};
 
 // ===================== قراءة بيانات السيرفر من ملف خارجي =====================
 struct ServerCfg {
@@ -122,6 +154,9 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	setStyleSheet(R"(
 		QLabel { background: transparent; }
 		#statusLabel { font-size: 15px; font-weight: bold; }
+		#timeLabel, #bitrateLabel {
+			font-family: Consolas, monospace; font-size: 13px; font-weight: bold; color: #cfd8dc;
+		}
 		QPushButton {
 			color: white; border: none; border-radius: 6px;
 			padding: 10px; font-weight: bold; font-size: 13px;
@@ -155,7 +190,27 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 
 	lay->addWidget(statusLabel_);
 	lay->addLayout(row);
+
+	// مؤشر الاتصال + مدة البث (+ المعدل اختيارياً)
+	auto *stats = new QHBoxLayout();
+	bars_ = new SignalBars(this);
+	timeLabel_ = new QLabel("00:00:00", this);
+	timeLabel_->setObjectName("timeLabel");
+	bitrateLabel_ = new QLabel(this);
+	bitrateLabel_->setObjectName("bitrateLabel");
+	bitrateLabel_->setVisible(SHOW_BITRATE);
+	stats->addStretch();
+	stats->addWidget(bars_);
+	stats->addWidget(timeLabel_);
+	stats->addWidget(bitrateLabel_);
+	stats->addStretch();
+	lay->addLayout(stats);
 	lay->addStretch();
+
+	statsTimer_ = new QTimer(this);
+	statsTimer_->setInterval(STATS_INTERVAL_MS);
+	connect(statsTimer_, &QTimer::timeout, this, &PlayLinkDock::updateStats);
+	resetStats();
 
 	setStatus(QString::fromUtf8("الحالة: جاهز"), COL_IDLE_TEXT, COL_IDLE_DOT);
 
@@ -366,6 +421,59 @@ void PlayLinkDock::onOutputStarted()
 	if (!running_)
 		return;
 	setStatus(QString::fromUtf8("الحالة: البث مباشر الآن"), COL_LIVE_TEXT, COL_LIVE_DOT);
+
+	elapsed_.start();
+	lastTickMs_ = 0;
+	lastBytes_ = 0;
+	statsTimer_->start();
+	updateStats();
+}
+
+void PlayLinkDock::resetStats()
+{
+	if (statsTimer_)
+		statsTimer_->stop();
+	timeLabel_->setText("00:00:00");
+	bitrateLabel_->setText("");
+	bars_->setState(0, QColor());
+}
+
+void PlayLinkDock::updateStats()
+{
+	if (!output_ || !running_)
+		return;
+
+	const qint64 ms = elapsed_.elapsed();
+	const int s = (int)(ms / 1000);
+	timeLabel_->setText(QString("%1:%2:%3")
+				    .arg(s / 3600, 2, 10, QChar('0'))
+				    .arg((s / 60) % 60, 2, 10, QChar('0'))
+				    .arg(s % 60, 2, 10, QChar('0')));
+
+	const uint64_t bytes = obs_output_get_total_bytes(output_);
+	const qint64 dt = ms - lastTickMs_;
+	if (dt > 0 && bytes >= lastBytes_) {
+		const double kbps = (double)(bytes - lastBytes_) * 8.0 / (double)dt; // بت/مللي ثانية = kb/s
+		bitrateLabel_->setText(QString("%1 kb/s").arg((int)kbps));
+	}
+	lastBytes_ = bytes;
+	lastTickMs_ = ms;
+
+	const int total = obs_output_get_total_frames(output_);
+	const int dropped = obs_output_get_frames_dropped(output_);
+	const double pct = total > 0 ? dropped * 100.0 / total : 0.0;
+	const float cong = obs_output_get_congestion(output_);
+
+	int lit = 5;
+	QColor col("#00e676"); // أخضر: ممتاز
+	if (pct >= 5.0 || cong >= 0.5f) {
+		lit = 2;
+		col = QColor("#ff5252"); // أحمر: سيئ
+	} else if (pct >= 1.0 || cong >= 0.2f) {
+		lit = 3;
+		col = QColor("#ffca28"); // أصفر: متوسط
+	}
+	bars_->setState(lit, col);
 }
 
 void PlayLinkDock::stopBroadcast()
@@ -378,6 +486,7 @@ void PlayLinkDock::stopBroadcast()
 
 void PlayLinkDock::onOutputStopped(int code)
 {
+	resetStats();
 	destroyOutput();
 	running_ = false;
 	setUiRunning(false);
@@ -397,4 +506,6 @@ void PlayLinkDock::shutdown()
 	}
 	destroyOutput();
 	running_ = false;
+	if (statsTimer_)
+		statsTimer_->stop();
 }
