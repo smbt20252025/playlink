@@ -28,7 +28,7 @@
 #include <cstring>
 
 // ===== ألوان الواجهة =====
-static const char *COL_LIVE_TEXT = "#ff3b3b"; // نص "البث مباشر الآن" - أحمر
+static const char *COL_LIVE_TEXT = "#00e676"; // نص "البث مباشر الآن" - أحمر
 static const char *COL_LIVE_DOT = "#00e676";  // العلامة بجانبه - أخضر
 static const char *COL_IDLE_TEXT = "#ffffff";
 static const char *COL_IDLE_DOT = "#9e9e9e";
@@ -687,7 +687,7 @@ void PlayLinkDock::onOutputStarted()
 {
 	if (!running_)
 		return;
-	setStatus(ar("الحالة: البث مباشر الآن"), COL_LIVE_TEXT, COL_LIVE_DOT);
+	setStatus(ar("الحالة: متصل بالسيرفر"), COL_LIVE_TEXT, COL_LIVE_DOT);
 
 	elapsed_.start();
 	lastTickMs_ = 0;
@@ -798,8 +798,8 @@ void PlayLinkDock::updateStats()
 
 	// --- سطر سبب المشكلة (يظهر فقط عند وجود مشكلة) ---
 	if (level > 0) {
-		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
-						       : ar("السبب: الشبكة لا تستوعب البث"));
+		causeLabel_->setText(devTicksLeft_ > 0 ? ar(" الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
+						       : ar(" الشبكة لا تستوعب البث"));
 		causeLabel_->setStyleSheet(
 			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
