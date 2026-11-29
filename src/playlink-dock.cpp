@@ -22,6 +22,8 @@
 #include <QColor>
 #include <QPolygonF>
 #include <QFont>
+#include <QMessageBox>
+#include <QStyle>
 
 #include <cstring>
 
@@ -43,12 +45,12 @@ static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال
 static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
-static const int GRAPH_N = 60;           // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;    // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true; // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;     // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -86,7 +88,13 @@ private:
 // ===================== رسم بياني حي: البت ريت + الإطارات المفقودة (آخر 60 ثانية) =====================
 class LinkGraph : public QWidget {
 public:
-	explicit LinkGraph(QWidget *parent = nullptr) : QWidget(parent) { setFixedHeight(72); }
+	explicit LinkGraph(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setFixedHeight(72);
+		idleTimer_ = new QTimer(this);
+		idleTimer_->setInterval(1000);
+		connect(idleTimer_, &QTimer::timeout, this, [this]() { onIdleTick(); });
+	}
 
 	void push(double kbps, int dropped)
 	{
@@ -105,10 +113,22 @@ public:
 	}
 	void clear()
 	{
+		idleTimer_->stop();
 		kbps_.clear();
 		drops_.clear();
 		update();
 	}
+
+	// عند توقف البث: يستمر الرسم بقيمة صفر فينزل الخط، ثم يختفي كله بعد 60 ثانية
+	void beginIdle()
+	{
+		if (kbps_.isEmpty())
+			return;
+		idleTicks_ = 0;
+		idleTimer_->start();
+	}
+	// عند بدء البث: يتوقف الهبوط ويعود الرسم الطبيعي
+	void endIdle() { idleTimer_->stop(); }
 
 protected:
 	void paintEvent(QPaintEvent *) override
@@ -122,18 +142,20 @@ protected:
 		if (kbps_.isEmpty())
 			return;
 
-		double maxV = qMax(target_ * 1.25, 1.0);
-		for (double v : kbps_)
-			maxV = qMax(maxV, v * 1.1);
+		// المطلوب = منتصف الصندوق تماماً (والقيم الأعلى منه تُقصّ عند الحافة العليا)
+		double maxV = 1.0;
+		if (target_ > 0) {
+			maxV = target_ * 2.0;
+		} else {
+			for (double v : kbps_)
+				maxV = qMax(maxV, v * 1.1);
+		}
 
 		const int c = kbps_.size();
+		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - 2 - (v / maxV) * (r.height() - 6);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -143,7 +165,7 @@ protected:
 			p.fillRect(QRectF(X(i) - step * 0.35, r.bottom() - h, step * 0.7, h), QColor(255, 82, 82, 210));
 		}
 
-		// خط البت ريت المطلوب
+		// خط البت ريت المطلوب (في المنتصف)
 		if (target_ > 0) {
 			QPen pen(QColor(255, 255, 255, 120));
 			pen.setStyle(Qt::DashLine);
@@ -169,9 +191,18 @@ protected:
 	}
 
 private:
+	void onIdleTick()
+	{
+		push(0, 0);
+		if (++idleTicks_ >= GRAPH_N)
+			clear(); // مرت 60 ثانية: كل العينات أصفار، فيختفي الخط
+	}
+
 	QList<double> kbps_;
 	QList<int> drops_;
 	double target_ = 0;
+	QTimer *idleTimer_ = nullptr;
+	int idleTicks_ = 0;
 };
 
 // ===================== قراءة بيانات السيرفر من ملف خارجي =====================
@@ -302,10 +333,9 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 			color: white; border: none; border-radius: 6px;
 			padding: 10px; font-weight: bold; font-size: 13px;
 		}
-		#startBtn { background: #28a745; }
-		#startBtn:disabled { background: #2e5939; color: #8aa; }
-		#stopBtn { background: #dc3545; }
-		#stopBtn:disabled { background: #6c343a; color: #a88; }
+		#toggleBtn[mode="start"] { background: #28a745; }
+		#toggleBtn[mode="stop"] { background: #dc3545; }
+		#toggleBtn:disabled { background: #5b6068; color: #cfd8dc; }
 	)");
 
 	auto *lay = new QVBoxLayout(this);
@@ -317,20 +347,14 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	statusLabel_->setTextFormat(Qt::RichText);
 	statusLabel_->setAlignment(Qt::AlignCenter);
 
-	startBtn_ = new QPushButton(QString::fromUtf8("▶ تشغيل البث"), this);
-	startBtn_->setObjectName("startBtn");
-	startBtn_->setCursor(Qt::PointingHandCursor);
-	stopBtn_ = new QPushButton(QString::fromUtf8("■ إيقاف البث"), this);
-	stopBtn_->setObjectName("stopBtn");
-	stopBtn_->setCursor(Qt::PointingHandCursor);
-	stopBtn_->setEnabled(false);
-
-	auto *row = new QHBoxLayout();
-	row->addWidget(startBtn_);
-	row->addWidget(stopBtn_);
+	// زر واحد: تشغيل البث <-> إيقاف البث
+	toggleBtn_ = new QPushButton(this);
+	toggleBtn_->setObjectName("toggleBtn");
+	toggleBtn_->setCursor(Qt::PointingHandCursor);
+	setUiRunning(false);
 
 	lay->addWidget(statusLabel_);
-	lay->addLayout(row);
+	lay->addWidget(toggleBtn_);
 
 	// مؤشر الاتصال + مدة البث (+ المعدل اختيارياً)
 	auto *stats = new QHBoxLayout();
@@ -369,8 +393,7 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 
 	setStatus(QString::fromUtf8("الحالة: جاهز"), COL_IDLE_TEXT, COL_IDLE_DOT);
 
-	connect(startBtn_, &QPushButton::clicked, this, &PlayLinkDock::startBroadcast);
-	connect(stopBtn_, &QPushButton::clicked, this, &PlayLinkDock::stopBroadcast);
+	connect(toggleBtn_, &QPushButton::clicked, this, &PlayLinkDock::onToggleClicked);
 }
 
 PlayLinkDock::~PlayLinkDock()
@@ -402,8 +425,11 @@ void PlayLinkDock::setStatus(const QString &text, const QString &textColor, cons
 
 void PlayLinkDock::setUiRunning(bool r)
 {
-	startBtn_->setEnabled(!r);
-	stopBtn_->setEnabled(r);
+	toggleBtn_->setProperty("mode", r ? "stop" : "start");
+	toggleBtn_->setText(QString::fromUtf8(r ? "■ إيقاف البث" : "▶ تشغيل البث"));
+	toggleBtn_->setEnabled(true);
+	toggleBtn_->style()->unpolish(toggleBtn_);
+	toggleBtn_->style()->polish(toggleBtn_);
 }
 
 // ===================== إنشاء مخرج SRT مستقل (مثل Multi Output) =====================
@@ -638,9 +664,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -666,6 +694,7 @@ void PlayLinkDock::onOutputStarted()
 	lastDropped_ = 0;
 	histCount_ = 0;
 	devTicksLeft_ = 0;
+	graph_->endIdle();
 	lastLagged_ = obs_get_lagged_frames();
 	video_t *v = obs_get_video();
 	lastSkipped_ = v ? video_output_get_skipped_frames(v) : 0;
@@ -769,8 +798,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -791,6 +820,8 @@ void PlayLinkDock::stopBroadcast()
 
 	if (output_ && running_) {
 		setStatus(ar("الحالة: جاري الإيقاف..."), COL_WAIT, COL_WAIT);
+		toggleBtn_->setEnabled(false);
+		toggleBtn_->setText(ar("جاري الإيقاف..."));
 		obs_output_stop(output_); // التنظيف يتم عند وصول إشارة stop
 	}
 }
@@ -802,6 +833,7 @@ void PlayLinkDock::onOutputStopped(int code)
 	resetStats();
 	destroyOutput();
 	running_ = false;
+	graph_->beginIdle(); // ينزل خط البت ريت إلى الصفر ثم يختفي بعد 60 ثانية
 
 	// إيقاف من المستخدم أو إيقاف نظيف
 	if (userStop_ || code == 0) {
@@ -842,4 +874,34 @@ void PlayLinkDock::shutdown()
 	running_ = false;
 	if (statsTimer_)
 		statsTimer_->stop();
+}
+
+// ===================== زر التشغيل/الإيقاف الموحّد =====================
+bool PlayLinkDock::confirmStop()
+{
+	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
+
+	QMessageBox box(mainWin ? mainWin : this);
+	box.setLayoutDirection(Qt::RightToLeft);
+	box.setIcon(QMessageBox::Warning);
+	box.setWindowTitle(ar("تأكيد إيقاف البث"));
+	box.setText(ar("هل تريد إيقاف البث؟"));
+	box.setInformativeText(ar("سيتوقف الإرسال إلى السيرفر فوراً."));
+	QPushButton *yes = box.addButton(ar("نعم، أوقف البث"), QMessageBox::DestructiveRole);
+	QPushButton *no = box.addButton(ar("إلغاء"), QMessageBox::RejectRole);
+	box.setDefaultButton(no);
+	box.setEscapeButton(no);
+	box.exec();
+	return box.clickedButton() == yes;
+}
+
+void PlayLinkDock::onToggleClicked()
+{
+	if (running_ || reconnecting_) {
+		// الحالة قد تتغير أثناء ظهور رسالة التأكيد، لذلك نتحقق منها مرة ثانية
+		if (confirmStop() && (running_ || reconnecting_))
+			stopBroadcast();
+		return;
+	}
+	startBroadcast();
 }

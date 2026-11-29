@@ -33,6 +33,7 @@ private slots:
 	void onOutputStopped(int code);
 	void updateStats();
 	void onReconnectTimer();
+	void onToggleClicked();
 
 private:
 	bool createOutput(QString &err);
@@ -44,6 +45,7 @@ private:
 	// التشغيل وإعادة الاتصال
 	bool connectNow();
 	void scheduleReconnect();
+	bool confirmStop(); // رسالة تأكيد إيقاف البث
 
 	static void sigStart(void *param, calldata_t *cd);
 	static void sigStop(void *param, calldata_t *cd);
@@ -56,8 +58,7 @@ private:
 
 	QLabel *statusLabel_ = nullptr;
 	QLabel *causeLabel_ = nullptr;
-	QPushButton *startBtn_ = nullptr;
-	QPushButton *stopBtn_ = nullptr;
+	QPushButton *toggleBtn_ = nullptr; // زر واحد: تشغيل / إيقاف
 	LinkGraph *graph_ = nullptr;
 
 	SignalBars *bars_ = nullptr;
