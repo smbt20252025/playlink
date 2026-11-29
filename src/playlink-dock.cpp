@@ -28,7 +28,7 @@
 #include <cstring>
 
 // ===== ألوان الواجهة =====
-static const char *COL_LIVE_TEXT = "#ff3b3b"; // نص "البث مباشر الآن" - أحمر
+static const char *COL_LIVE_TEXT = "#00e676"; // نص "متصل بالسيرفر" - أخضر
 static const char *COL_LIVE_DOT = "#00e676";  // العلامة بجانبه - أخضر
 static const char *COL_IDLE_TEXT = "#ffffff";
 static const char *COL_IDLE_DOT = "#9e9e9e";
@@ -45,12 +45,12 @@ static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال
 static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
-static const int GRAPH_N = 60;           // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;    // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true; // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;     // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -122,8 +122,12 @@ public:
 	// عند توقف البث: يستمر الرسم بقيمة صفر فينزل الخط، ثم يختفي كله بعد 60 ثانية
 	void beginIdle()
 	{
-		if (kbps_.isEmpty())
+		if (idleTimer_->isActive())
+			return; // العد التنازلي يعمل أصلاً
+		if (kbps_.isEmpty()) {
+			setVisible(false);
 			return;
+		}
 		idleTicks_ = 0;
 		idleTimer_->start();
 	}
@@ -154,12 +158,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -198,8 +198,10 @@ private:
 	void onIdleTick()
 	{
 		push(0, 0);
-		if (++idleTicks_ >= GRAPH_N)
-			clear(); // مرت 60 ثانية: كل العينات أصفار، فيختفي الخط
+		if (++idleTicks_ >= GRAPH_N) { // مرت 60 ثانية: يختفي الصندوق كله
+			clear();
+			setVisible(false);
+		}
 	}
 
 	QList<double> kbps_;
@@ -652,15 +654,17 @@ void PlayLinkDock::startBroadcast()
 	graph_->clear();
 	causeLabel_->setVisible(false);
 
-	if (!connectNow())
+	if (!connectNow()) {
 		setStatus(ar("الحالة: تعذّر بدء البث"), COL_WAIT, COL_IDLE_DOT);
+		graph_->beginIdle(); // لا بيانات: يُخفى الصندوق
+	}
 }
 
 void PlayLinkDock::scheduleReconnect()
 {
 	if (reconnectAttempt_ >= RECONNECT_MAX) {
 		reconnecting_ = false;
-		hideGraph();
+		graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 		setUiRunning(false);
 		setStatus(ar("الحالة: انقطع الاتصال"), COL_WAIT, COL_IDLE_DOT);
 		return;
@@ -670,9 +674,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -689,7 +695,7 @@ void PlayLinkDock::onOutputStarted()
 {
 	if (!running_)
 		return;
-	setStatus(ar("الحالة: البث مباشر الآن"), COL_LIVE_TEXT, COL_LIVE_DOT);
+	setStatus(ar("الحالة: متصل بالسيرفر"), COL_LIVE_TEXT, COL_LIVE_DOT);
 
 	elapsed_.start();
 	lastTickMs_ = 0;
@@ -803,8 +809,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -818,7 +824,7 @@ void PlayLinkDock::stopBroadcast()
 	if (reconnecting_) { // في انتظار إعادة المحاولة: ألغِها
 		reconnectTimer_->stop();
 		reconnecting_ = false;
-		hideGraph();
+		graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 		setUiRunning(false);
 		setStatus(ar("الحالة: البث متوقف"), COL_IDLE_TEXT, COL_IDLE_DOT);
 		return;
@@ -842,7 +848,7 @@ void PlayLinkDock::onOutputStopped(int code)
 
 	// إيقاف من المستخدم أو إيقاف نظيف
 	if (userStop_ || code == 0) {
-		hideGraph();
+		graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 		setUiRunning(false);
 		if (code == 0)
 			setStatus(ar("الحالة: البث متوقف"), COL_IDLE_TEXT, COL_IDLE_DOT);
@@ -860,7 +866,7 @@ void PlayLinkDock::onOutputStopped(int code)
 		scheduleReconnect();
 		return;
 	}
-	hideGraph();
+	graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 	setUiRunning(false);
 	setStatus(ar("الحالة: انقطع الاتصال"), COL_WAIT, COL_IDLE_DOT);
 }
@@ -912,10 +918,4 @@ void PlayLinkDock::onToggleClicked()
 		return;
 	}
 	startBroadcast();
-}
-
-void PlayLinkDock::hideGraph()
-{
-	graph_->clear();
-	graph_->setVisible(false);
 }

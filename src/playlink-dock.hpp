@@ -46,7 +46,6 @@ private:
 	bool connectNow();
 	void scheduleReconnect();
 	bool confirmStop(); // رسالة تأكيد إيقاف البث
-	void hideGraph();   // إخفاء صندوق الرسم البياني عند توقف البث
 
 	static void sigStart(void *param, calldata_t *cd);
 	static void sigStop(void *param, calldata_t *cd);
