@@ -22,6 +22,8 @@
 #include <QColor>
 #include <QPolygonF>
 #include <QFont>
+
+#include <functional>
 #include <QMessageBox>
 #include <QStyle>
 
@@ -45,12 +47,12 @@ static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال
 static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
-static const int GRAPH_N = 60;           // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;    // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true; // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;     // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -125,7 +127,8 @@ public:
 		if (idleTimer_->isActive())
 			return; // العد التنازلي يعمل أصلاً
 		if (kbps_.isEmpty()) {
-			setVisible(false);
+			if (onIdleFinished_)
+				onIdleFinished_();
 			return;
 		}
 		idleTicks_ = 0;
@@ -133,6 +136,9 @@ public:
 	}
 	// عند بدء البث: يتوقف الهبوط ويعود الرسم الطبيعي
 	void endIdle() { idleTimer_->stop(); }
+
+	// تُستدعى عند انتهاء مهلة الـ60 ثانية بعد التوقف (لإخفاء المجموعة كلها)
+	void setOnIdleFinished(std::function<void()> f) { onIdleFinished_ = std::move(f); }
 
 protected:
 	void paintEvent(QPaintEvent *) override
@@ -158,12 +164,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -202,9 +204,10 @@ private:
 	void onIdleTick()
 	{
 		push(0, 0);
-		if (++idleTicks_ >= GRAPH_N) { // مرت 60 ثانية: يختفي الصندوق كله
+		if (++idleTicks_ >= GRAPH_N) { // مرت 60 ثانية: تختفي المجموعة كلها
 			clear();
-			setVisible(false);
+			if (onIdleFinished_)
+				onIdleFinished_();
 		}
 	}
 
@@ -213,6 +216,7 @@ private:
 	double target_ = 0;
 	QTimer *idleTimer_ = nullptr;
 	int idleTicks_ = 0;
+	std::function<void()> onIdleFinished_;
 };
 
 // ===================== قراءة بيانات السيرفر من ملف خارجي =====================
@@ -357,7 +361,7 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	statusLabel_->setTextFormat(Qt::RichText);
 	statusLabel_->setAlignment(Qt::AlignCenter);
 
-	// زر واحد: تشغيل البث <-> إيقاف البث
+	// زر واحد: بدء البث <-> إيقاف البث
 	toggleBtn_ = new QPushButton(this);
 	toggleBtn_->setObjectName("toggleBtn");
 	toggleBtn_->setCursor(Qt::PointingHandCursor);
@@ -379,11 +383,20 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	stats->addWidget(timeLabel_);
 	stats->addWidget(bitrateLabel_);
 	stats->addStretch();
-	lay->addLayout(stats);
 
 	graph_ = new LinkGraph(this);
-	graph_->setVisible(false); // يظهر فقط عند بدء البث
-	lay->addWidget(graph_);
+
+	// مجموعة واحدة: مؤشر الإشارة + عداد الوقت + الرسم البياني
+	// تظهر عند بدء البث وتختفي كلها معاً بعد 60 ثانية من الإيقاف
+	liveGroup_ = new QWidget(this);
+	auto *groupLay = new QVBoxLayout(liveGroup_);
+	groupLay->setContentsMargins(0, 0, 0, 0);
+	groupLay->setSpacing(10);
+	groupLay->addLayout(stats);
+	groupLay->addWidget(graph_);
+	liveGroup_->setVisible(false);
+	lay->addWidget(liveGroup_);
+	graph_->setOnIdleFinished([this]() { liveGroup_->setVisible(false); });
 
 	causeLabel_ = new QLabel(this);
 	causeLabel_->setAlignment(Qt::AlignCenter);
@@ -437,7 +450,7 @@ void PlayLinkDock::setStatus(const QString &text, const QString &textColor, cons
 void PlayLinkDock::setUiRunning(bool r)
 {
 	toggleBtn_->setProperty("mode", r ? "stop" : "start");
-	toggleBtn_->setText(QString::fromUtf8(r ? "■ إيقاف البث" : "▶ تشغيل البث"));
+	toggleBtn_->setText(QString::fromUtf8(r ? "إيقاف البث" : "بدء البث"));
 	toggleBtn_->setEnabled(true);
 	toggleBtn_->style()->unpolish(toggleBtn_);
 	toggleBtn_->style()->polish(toggleBtn_);
@@ -678,9 +691,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -707,7 +722,7 @@ void PlayLinkDock::onOutputStarted()
 	histCount_ = 0;
 	devTicksLeft_ = 0;
 	graph_->endIdle();
-	graph_->setVisible(true);
+	liveGroup_->setVisible(true);
 	lastLagged_ = obs_get_lagged_frames();
 	video_t *v = obs_get_video();
 	lastSkipped_ = v ? video_output_get_skipped_frames(v) : 0;
@@ -811,8 +826,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -828,7 +843,7 @@ void PlayLinkDock::stopBroadcast()
 		reconnecting_ = false;
 		graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 		setUiRunning(false);
-		setStatus(ar("الحالة: البث متوقف"), COL_IDLE_TEXT, COL_IDLE_DOT);
+		setStatus(ar("الحالة: غير متصل"), COL_IDLE_TEXT, COL_IDLE_DOT);
 		return;
 	}
 
@@ -853,7 +868,7 @@ void PlayLinkDock::onOutputStopped(int code)
 		graph_->beginIdle(); // يبقى الصندوق 60 ثانية ثم يختفي
 		setUiRunning(false);
 		if (code == 0)
-			setStatus(ar("الحالة: البث متوقف"), COL_IDLE_TEXT, COL_IDLE_DOT);
+			setStatus(ar("الحالة: غير متصل"), COL_IDLE_TEXT, COL_IDLE_DOT);
 		else
 			setStatus(ar("الحالة: انقطع الاتصال"), COL_WAIT, COL_IDLE_DOT);
 		return;

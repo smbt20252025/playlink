@@ -60,6 +60,7 @@ private:
 	QLabel *causeLabel_ = nullptr;
 	QPushButton *toggleBtn_ = nullptr; // زر واحد: تشغيل / إيقاف
 	LinkGraph *graph_ = nullptr;
+	QWidget *liveGroup_ = nullptr; // مؤشر الإشارة + العداد + الرسم البياني
 
 	SignalBars *bars_ = nullptr;
 	QLabel *timeLabel_ = nullptr;
