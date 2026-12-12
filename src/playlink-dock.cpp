@@ -52,12 +52,12 @@ static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
 static const bool AUTO_RESTART_ON_CHANGE = false; // true = يعيد تشغيل البث تلقائياً عند تغيّر إعدادات OBS بدون سؤال
-static const int GRAPH_N = 60;                    // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;             // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true;          // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;              // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -169,12 +169,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -432,6 +428,31 @@ static bool readObsOutputConfig(ObsOutCfg &o, bool verbose = false)
 	if (vs)
 		obs_data_release(vs);
 	return true;
+}
+
+// أيقونة OBS مع دائرة حمراء (علامة البث) في الزاوية السفلية اليمنى
+static QIcon makeLiveIcon(const QIcon &base)
+{
+	QIcon out;
+	const int sizes[] = {16, 24, 32, 48, 64, 128, 256};
+	for (int sz : sizes) {
+		QPixmap pm = base.pixmap(QSize(sz, sz));
+		if (pm.isNull())
+			continue;
+
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		const int w = pm.width();
+		const int h = pm.height();
+		const int d = qMax(6, (int)(w * 0.45)); // قطر الدائرة
+		const double border = qMax(1.0, w / 14.0);
+		p.setPen(QPen(QColor(255, 255, 255), border));
+		p.setBrush(QColor("#e53935"));
+		p.drawEllipse(QRectF(w - d - 1, h - d - 1, d, d));
+		p.end();
+		out.addPixmap(pm);
+	}
+	return out;
 }
 
 // ===================== الواجهة =====================
@@ -752,9 +773,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -772,6 +795,7 @@ void PlayLinkDock::onOutputStarted()
 	if (!running_)
 		return;
 	setStatus(ar("الحالة: متصل بالسيرفر"), COL_LIVE_TEXT, COL_LIVE_DOT);
+	setLiveIcon(true);
 
 	elapsed_.start();
 	lastTickMs_ = 0;
@@ -811,6 +835,7 @@ void PlayLinkDock::updateStats()
 
 	if ((++settingsTick_ & 1) == 0)
 		QTimer::singleShot(0, this, [this]() { checkObsSettings(); });
+	setLiveIcon(true); // يعيد تطبيق العلامة إن أعاد OBS أيقونته
 
 	const qint64 ms = elapsed_.elapsed();
 	const int s = (int)(ms / 1000);
@@ -891,8 +916,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -924,6 +949,7 @@ void PlayLinkDock::onOutputStopped(int code)
 {
 	const int liveSec = statsTimer_->isActive() ? (int)(elapsed_.elapsed() / 1000) : 0;
 
+	setLiveIcon(false);
 	resetStats();
 	destroyOutput();
 	running_ = false;
@@ -982,6 +1008,7 @@ void PlayLinkDock::shutdown()
 	running_ = false;
 	if (statsTimer_)
 		statsTimer_->stop();
+	setLiveIcon(false);
 }
 
 // ===================== زر التشغيل/الإيقاف الموحّد =====================
@@ -1115,8 +1142,8 @@ void PlayLinkDock::checkObsSettings()
 		return;
 
 	// هل الفرق في البت ريت وحده؟
-	bool bitrateOnly =
-		(now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit && now.track == cur_.track);
+	bool bitrateOnly = (now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit &&
+			    now.track == cur_.track);
 	int newBitrate = 0;
 	obs_data_t *a = obs_data_create_from_json(now.videoJson.constData());
 	obs_data_t *b = obs_data_create_from_json(cur_.videoJson.constData());
@@ -1182,4 +1209,39 @@ void PlayLinkDock::restartWithNewSettings()
 	setStatus(ar("الحالة: إعادة التشغيل بإعدادات OBS الجديدة..."), COL_WAIT, COL_WAIT);
 	toggleBtn_->setEnabled(false);
 	obs_output_stop(output_); // onOutputStopped يعيد الاتصال بعد نصف ثانية بإعدادات OBS الجديدة
+}
+
+// ===================== علامة البث الحمراء على أيقونة OBS في شريط المهام =====================
+void PlayLinkDock::setLiveIcon(bool on)
+{
+	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
+	if (!mainWin)
+		return;
+
+	if (on) {
+		if (liveIconSet_) {
+			// OBS قد يستبدل أيقونته (مثلاً عند انتهاء تسجيل)، فنعيد أيقونتنا إن تغيّرت
+			if (mainWin->windowIcon().cacheKey() != liveIcon_.cacheKey())
+				mainWin->setWindowIcon(liveIcon_);
+			return;
+		}
+		// إن كان OBS نفسه يبث أو يسجّل فأيقونته حمراء أصلاً
+		if (obs_frontend_streaming_active() || obs_frontend_recording_active())
+			return;
+
+		origIcon_ = mainWin->windowIcon();
+		liveIcon_ = makeLiveIcon(origIcon_);
+		if (liveIcon_.isNull())
+			return;
+		mainWin->setWindowIcon(liveIcon_);
+		liveIconSet_ = true;
+		return;
+	}
+
+	if (!liveIconSet_)
+		return;
+	liveIconSet_ = false;
+	// لا نلمس الأيقونة إن كان OBS نفسه يبث أو يسجّل الآن
+	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active())
+		mainWin->setWindowIcon(origIcon_);
 }

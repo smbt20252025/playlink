@@ -5,6 +5,7 @@
 #include <QSize>
 #include <QElapsedTimer>
 #include <QByteArray>
+#include <QIcon>
 #include <cstdint>
 #include <obs.h>
 
@@ -67,6 +68,7 @@ private:
 	void checkObsSettings();           // مراقبة تعديلات إعدادات المخرج في OBS
 	bool askRestart();                 // رسالة: إعادة تشغيل البث لتطبيق الإعدادات؟
 	void restartWithNewSettings();
+	void setLiveIcon(bool on); // علامة البث الحمراء على أيقونة OBS في شريط المهام
 
 	static void sigStart(void *param, calldata_t *cd);
 	static void sigStop(void *param, calldata_t *cd);
@@ -105,6 +107,11 @@ private:
 	bool askingRestart_ = false;
 	bool restartPending_ = false;
 	int settingsTick_ = 0;
+
+	// علامة البث على أيقونة شريط المهام
+	QIcon origIcon_;
+	QIcon liveIcon_;
+	bool liveIconSet_ = false;
 	int lastTotal_ = 0;   // آخر عدد إطارات
 	int lastDropped_ = 0; // آخر عدد إطارات مفقودة
 	double kbpsHist_[4] = {0, 0, 0, 0};
