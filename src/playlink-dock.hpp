@@ -46,6 +46,8 @@ private:
 	bool connectNow();
 	void scheduleReconnect();
 	bool confirmStop(); // رسالة تأكيد إيقاف البث
+	void openSettings();               // نافذة إعدادات المخرج (زر الترس)
+	void applyLiveBitrate(int kbps);   // تغيير البت ريت أثناء البث
 
 	static void sigStart(void *param, calldata_t *cd);
 	static void sigStop(void *param, calldata_t *cd);
@@ -58,7 +60,8 @@ private:
 
 	QLabel *statusLabel_ = nullptr;
 	QLabel *causeLabel_ = nullptr;
-	QPushButton *toggleBtn_ = nullptr; // زر واحد: تشغيل / إيقاف
+	QPushButton *toggleBtn_ = nullptr; // زر واحد: بدء / إيقاف
+	QPushButton *gearBtn_ = nullptr;   // زر الترس: إعدادات المخرج
 	LinkGraph *graph_ = nullptr;
 	QWidget *liveGroup_ = nullptr; // مؤشر الإشارة + العداد + الرسم البياني
 
@@ -73,6 +76,8 @@ private:
 
 	// قياس جودة الاتصال
 	int targetKbps_ = 0;  // البت ريت المستهدف (فيديو + صوت)، 0 = لا يُستخدم
+	int audioKbps_ = 0;   // بت ريت الصوت
+	bool isCbr_ = false;  // هل التحكم بالمعدل CBR؟
 	int lastTotal_ = 0;   // آخر عدد إطارات
 	int lastDropped_ = 0; // آخر عدد إطارات مفقودة
 	double kbpsHist_[4] = {0, 0, 0, 0};
