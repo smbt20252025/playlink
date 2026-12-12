@@ -25,11 +25,8 @@
 
 #include <functional>
 #include <QMessageBox>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QFormLayout>
-#include <QSpinBox>
-#include <QFile>
+#include <QApplication>
+#include <QAction>
 #include <QStyle>
 
 #include <cstring>
@@ -52,12 +49,13 @@ static const double DROP_WARN_PCT = 1.0; // إطارات مفقودة % خلال
 static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
-static const int GRAPH_N = 60;           // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;    // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true; // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;     // أقصى عدد محاولات
+static const bool AUTO_RESTART_ON_CHANGE = false; // true = يعيد تشغيل البث تلقائياً عند تغيّر إعدادات OBS بدون سؤال
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -169,12 +167,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -341,69 +335,97 @@ static QString currentProfileDir()
 	return QString();
 }
 
-// ===================== البت ريت: القيمة المحفوظة من زر الإعدادات + قيمة OBS =====================
-static QString overridePath()
-{
-	char *p = obs_module_config_path("settings.json");
-	if (!p)
-		return QString();
-	const QString s = QString::fromUtf8(p);
-	bfree(p);
-	return s;
-}
-
-// القيمة التي حفظها المستخدم من زر الترس (0 = لا توجد، يُستخدم إعداد OBS)
-static int loadBitrateOverride()
-{
-	const QString path = overridePath();
-	if (path.isEmpty() || !QFileInfo::exists(path))
-		return 0;
-	obs_data_t *d = obs_data_create_from_json_file(path.toUtf8().constData());
-	if (!d)
-		return 0;
-	const int v = (int)obs_data_get_int(d, "video_bitrate");
-	obs_data_release(d);
-	return v;
-}
-
-static void saveBitrateOverride(int kbps) // 0 = حذف القيمة المحفوظة
-{
-	const QString path = overridePath();
-	if (path.isEmpty())
-		return;
-	if (kbps <= 0) {
-		QFile::remove(path);
-		return;
-	}
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	obs_data_t *d = obs_data_create();
-	obs_data_set_int(d, "video_bitrate", kbps);
-	obs_data_save_json(d, path.toUtf8().constData());
-	obs_data_release(d);
-}
-
-// البت ريت المضبوط في إعدادات OBS نفسها (البروفايل الحالي)
-static int obsProfileBitrate()
+// قراءة إعدادات المخرج الحالية من OBS (بسيط/متقدم): المرمّز، البروفايل، البت ريت، الصوت...
+static bool readObsOutputConfig(ObsOutCfg &o, bool verbose = false)
 {
 	config_t *cfg = obs_frontend_get_profile_config();
 	if (!cfg)
-		return 2500;
+		return false;
+
 	const QString mode = QString::fromUtf8(config_get_string(cfg, "Output", "Mode"));
-	if (mode != "Advanced") {
-		const int v = (int)config_get_uint(cfg, "SimpleOutput", "VBitrate");
-		return v > 0 ? v : 2500;
-	}
-	const QString dir = currentProfileDir();
-	if (!dir.isEmpty()) {
-		obs_data_t *d = obs_data_create_from_json_file((dir + "/streamEncoder.json").toUtf8().constData());
-		if (d) {
-			const int v = (int)obs_data_get_int(d, "bitrate");
-			obs_data_release(d);
-			if (v > 0)
-				return v;
+	const bool adv = (mode == "Advanced");
+
+	QString vid;
+	QString aid = "ffmpeg_aac";
+	int abit = 160;
+	int track = 0;
+	obs_data_t *vs = nullptr;
+
+	if (!adv) {
+		vid = resolveVideoEncoder(QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "StreamEncoder")));
+		int vbit = (int)config_get_uint(cfg, "SimpleOutput", "VBitrate");
+		abit = (int)config_get_uint(cfg, "SimpleOutput", "ABitrate");
+		if (vbit <= 0)
+			vbit = 2500;
+
+		vs = obs_data_create();
+		obs_data_set_int(vs, "bitrate", vbit);
+		obs_data_set_string(vs, "rate_control", "CBR");
+		obs_data_set_int(vs, "keyint_sec", 2);
+		const bool useAdv = config_get_bool(cfg, "SimpleOutput", "UseAdvanced");
+		const QString prof = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Profile"));
+		const QString custom = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "x264Settings"));
+		if (vid == "obs_x264") {
+			QString preset = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Preset"));
+			if (preset.isEmpty())
+				preset = "veryfast";
+			obs_data_set_string(vs, "preset", preset.toUtf8().constData());
+			if (useAdv && !prof.isEmpty())
+				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
+			if (useAdv && !custom.isEmpty())
+				obs_data_set_string(vs, "x264opts", custom.toUtf8().constData());
+		} else if (vid.contains("nvenc")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "NVENCPreset2"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "preset2", pr.toUtf8().constData());
+			if (useAdv && !prof.isEmpty())
+				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
+		} else if (vid.contains("qsv")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "QSVPreset"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "target_usage", pr.toUtf8().constData());
+		} else if (vid.contains("amf")) {
+			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "AMDPreset"));
+			if (!pr.isEmpty())
+				obs_data_set_string(vs, "preset", pr.toUtf8().constData());
 		}
+	} else {
+		vid = resolveVideoEncoder(QString::fromUtf8(config_get_string(cfg, "AdvOut", "Encoder")));
+		const QString dir = currentProfileDir();
+		if (!dir.isEmpty())
+			vs = obs_data_create_from_json_file((dir + "/streamEncoder.json").toUtf8().constData());
+		if (verbose)
+			blog(LOG_INFO, "[PlayLink] advanced mode: profileDir='%s' streamEncoder.json=%s",
+			     dir.toUtf8().constData(), vs ? "loaded" : "NOT FOUND (using defaults)");
+		if (!vs) {
+			vs = obs_data_create();
+			obs_data_set_int(vs, "bitrate", 2500);
+			obs_data_set_string(vs, "rate_control", "CBR");
+			obs_data_set_int(vs, "keyint_sec", 2);
+		}
+
+		track = (int)config_get_int(cfg, "AdvOut", "TrackIndex") - 1;
+		if (track < 0 || track > 5)
+			track = 0;
+		const QByteArray key = QString("Track%1Bitrate").arg(track + 1).toUtf8();
+		abit = (int)config_get_uint(cfg, "AdvOut", key.constData());
+
+		const QString a = QString::fromUtf8(config_get_string(cfg, "AdvOut", "AudioEncoder"));
+		if (!a.isEmpty() && encoderAvailable(a))
+			aid = a;
 	}
-	return 2500;
+	if (abit <= 0)
+		abit = 160;
+
+	o.vid = vid;
+	o.aid = aid;
+	o.abit = abit;
+	o.track = track;
+	const char *json = vs ? obs_data_get_json(vs) : nullptr;
+	o.videoJson = json ? QByteArray(json) : QByteArray("{}");
+	if (vs)
+		obs_data_release(vs);
+	return true;
 }
 
 // ===================== الواجهة =====================
@@ -447,15 +469,22 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	gearBtn_ = new QPushButton(QString::fromUtf8("⚙"), this);
 	gearBtn_->setObjectName("gearBtn");
 	gearBtn_->setCursor(Qt::PointingHandCursor);
-	gearBtn_->setToolTip(ar("إعدادات المخرج"));
+	gearBtn_->setToolTip(ar("فتح إعدادات OBS (المخرج)"));
 
 	auto *btnRow = new QHBoxLayout();
 	btnRow->setSpacing(6);
 	btnRow->addWidget(toggleBtn_, 1);
 	btnRow->addWidget(gearBtn_);
 
+	pendingLabel_ = new QLabel(ar("⚠ إعدادات OBS تغيّرت — ستُطبَّق عند إعادة تشغيل البث"), this);
+	pendingLabel_->setAlignment(Qt::AlignCenter);
+	pendingLabel_->setWordWrap(true);
+	pendingLabel_->setStyleSheet("color:#ffca28; font-size:11px; font-weight:bold;");
+	pendingLabel_->setVisible(false);
+
 	lay->addWidget(statusLabel_);
 	lay->addLayout(btnRow);
+	lay->addWidget(pendingLabel_);
 
 	// مؤشر الاتصال + مدة البث (+ المعدل اختيارياً)
 	auto *stats = new QHBoxLayout();
@@ -551,91 +580,21 @@ bool PlayLinkDock::createOutput(QString &err)
 	if (!loadServerConfig(sc, err))
 		return false;
 
-	config_t *cfg = obs_frontend_get_profile_config();
-	if (!cfg) {
+	ObsOutCfg oc;
+	if (!readObsOutputConfig(oc, true)) {
 		err = "no profile config";
 		return false;
 	}
+	cur_ = oc; // اللقطة المعتمدة: نقارنها لاحقاً لاكتشاف أي تعديل في إعدادات OBS
 
-	const QString mode = QString::fromUtf8(config_get_string(cfg, "Output", "Mode"));
-	const bool adv = (mode == "Advanced");
-
-	QString vid;
-	QString aid = "ffmpeg_aac";
-	int abit = 160;
-	int track = 0;
-	obs_data_t *vs = nullptr;
-
-	if (!adv) {
-		vid = resolveVideoEncoder(QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "StreamEncoder")));
-		int vbit = (int)config_get_uint(cfg, "SimpleOutput", "VBitrate");
-		abit = (int)config_get_uint(cfg, "SimpleOutput", "ABitrate");
-		if (vbit <= 0)
-			vbit = 2500;
-
-		vs = obs_data_create();
-		obs_data_set_int(vs, "bitrate", vbit);
-		obs_data_set_string(vs, "rate_control", "CBR");
-		obs_data_set_int(vs, "keyint_sec", 2);
-		const bool useAdv = config_get_bool(cfg, "SimpleOutput", "UseAdvanced");
-		const QString prof = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Profile"));
-		const QString custom = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "x264Settings"));
-		if (vid == "obs_x264") {
-			QString preset = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "Preset"));
-			if (preset.isEmpty())
-				preset = "veryfast";
-			obs_data_set_string(vs, "preset", preset.toUtf8().constData());
-			if (useAdv && !prof.isEmpty())
-				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
-			if (useAdv && !custom.isEmpty())
-				obs_data_set_string(vs, "x264opts", custom.toUtf8().constData());
-		} else if (vid.contains("nvenc")) {
-			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "NVENCPreset2"));
-			if (!pr.isEmpty())
-				obs_data_set_string(vs, "preset2", pr.toUtf8().constData());
-			if (useAdv && !prof.isEmpty())
-				obs_data_set_string(vs, "profile", prof.toUtf8().constData());
-		} else if (vid.contains("qsv")) {
-			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "QSVPreset"));
-			if (!pr.isEmpty())
-				obs_data_set_string(vs, "target_usage", pr.toUtf8().constData());
-		} else if (vid.contains("amf")) {
-			const QString pr = QString::fromUtf8(config_get_string(cfg, "SimpleOutput", "AMDPreset"));
-			if (!pr.isEmpty())
-				obs_data_set_string(vs, "preset", pr.toUtf8().constData());
-		}
-	} else {
-		vid = resolveVideoEncoder(QString::fromUtf8(config_get_string(cfg, "AdvOut", "Encoder")));
-		const QString dir = currentProfileDir();
-		if (!dir.isEmpty())
-			vs = obs_data_create_from_json_file((dir + "/streamEncoder.json").toUtf8().constData());
-		blog(LOG_INFO, "[PlayLink] advanced mode: profileDir='%s' streamEncoder.json=%s",
-		     dir.toUtf8().constData(), vs ? "loaded" : "NOT FOUND (using defaults)");
-		if (!vs) {
-			vs = obs_data_create();
-			obs_data_set_int(vs, "bitrate", 2500);
-			obs_data_set_string(vs, "rate_control", "CBR");
-			obs_data_set_int(vs, "keyint_sec", 2);
-		}
-
-		track = (int)config_get_int(cfg, "AdvOut", "TrackIndex") - 1;
-		if (track < 0 || track > 5)
-			track = 0;
-		const QByteArray key = QString("Track%1Bitrate").arg(track + 1).toUtf8();
-		abit = (int)config_get_uint(cfg, "AdvOut", key.constData());
-
-		const QString a = QString::fromUtf8(config_get_string(cfg, "AdvOut", "AudioEncoder"));
-		if (!a.isEmpty() && encoderAvailable(a))
-			aid = a;
-	}
-	if (abit <= 0)
-		abit = 160;
+	const QString vid = oc.vid;
+	const QString aid = oc.aid;
+	const int abit = oc.abit;
+	const int track = oc.track;
 	audioKbps_ = abit;
-
-	// البت ريت المحفوظ من زر الترس (إن وُجد) يتفوق على إعداد OBS
-	const int savedBitrate = loadBitrateOverride();
-	if (savedBitrate > 0 && vs)
-		obs_data_set_int(vs, "bitrate", savedBitrate);
+	obs_data_t *vs = obs_data_create_from_json(oc.videoJson.constData());
+	if (!vs)
+		vs = obs_data_create();
 
 	// الخدمة تبقى في الذاكرة فقط ولا تُحفظ في إعدادات OBS
 	const QString url = QString("srt://%1:%2?streamid=%3&latency=%4&mode=caller")
@@ -787,9 +746,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -815,6 +776,8 @@ void PlayLinkDock::onOutputStarted()
 	lastDropped_ = 0;
 	histCount_ = 0;
 	devTicksLeft_ = 0;
+	ignoredSig_.clear();
+	settingsTick_ = 0;
 	graph_->endIdle();
 	liveGroup_->setVisible(true);
 	lastLagged_ = obs_get_lagged_frames();
@@ -834,12 +797,16 @@ void PlayLinkDock::resetStats()
 	bitrateLabel_->setText("");
 	bars_->setState(0, QColor());
 	causeLabel_->setVisible(false);
+	pendingLabel_->setVisible(false); // البث القادم سيقرأ إعدادات OBS الجديدة
 }
 
 void PlayLinkDock::updateStats()
 {
 	if (!output_ || !running_)
 		return;
+
+	if ((++settingsTick_ & 1) == 0)
+		QTimer::singleShot(0, this, [this]() { checkObsSettings(); });
 
 	const qint64 ms = elapsed_.elapsed();
 	const int s = (int)(ms / 1000);
@@ -920,8 +887,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -956,6 +923,18 @@ void PlayLinkDock::onOutputStopped(int code)
 	resetStats();
 	destroyOutput();
 	running_ = false;
+
+	// إعادة تشغيل مقصودة لتطبيق إعدادات OBS الجديدة
+	if (restartPending_ && !userStop_) {
+		restartPending_ = false;
+		reconnectAttempt_ = 0;
+		reconnecting_ = true;
+		setUiRunning(true);
+		setStatus(ar("الحالة: إعادة التشغيل بإعدادات OBS الجديدة..."), COL_WAIT, COL_WAIT);
+		reconnectTimer_->start(500);
+		return;
+	}
+	restartPending_ = false;
 
 	// إيقاف من المستخدم أو إيقاف نظيف
 	if (userStop_ || code == 0) {
@@ -1049,72 +1028,103 @@ void PlayLinkDock::applyLiveBitrate(int kbps)
 	blog(LOG_INFO, "[PlayLink] live video bitrate changed to %d kbps", kbps);
 }
 
+// زر الترس: يفتح نافذة إعدادات OBS (اذهب إلى تبويب المخرج). تعديلاتك تُلتقط وتُطبَّق على البث تلقائياً
 void PlayLinkDock::openSettings()
 {
 	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
-
-	QDialog dlg(mainWin ? mainWin : this);
-	dlg.setLayoutDirection(Qt::RightToLeft);
-	dlg.setWindowTitle(ar("إعدادات المخرج"));
-	dlg.setMinimumWidth(320);
-
-	int current = 0;
-	QString info = ar("سيُطبَّق عند بدء البث.");
-	if (running_ && venc_) {
-		obs_data_t *eff = obs_encoder_get_settings(venc_);
-		current = (int)obs_data_get_int(eff, "bitrate");
-		const QString rc = QString::fromUtf8(obs_data_get_string(eff, "rate_control")).toUpper();
-		obs_data_release(eff);
-		const QString enc = QString::fromUtf8(obs_encoder_get_display_name(obs_encoder_get_id(venc_)));
-		info = ar("المرمّز: %1 • %2\nيُطبَّق فوراً على البث الحالي.").arg(enc, rc);
-	}
-	if (current <= 0)
-		current = loadBitrateOverride();
-	if (current <= 0)
-		current = obsProfileBitrate();
-
-	auto *spin = new QSpinBox(&dlg);
-	spin->setRange(100, 100000);
-	spin->setSingleStep(100);
-	spin->setSuffix(" kb/s");
-	spin->setValue(current);
-
-	auto *infoLbl = new QLabel(info, &dlg);
-	infoLbl->setWordWrap(true);
-	auto *hint = new QLabel(ar("تُحفظ القيمة وتُستخدم في البث القادم أيضاً بدل إعداد OBS."), &dlg);
-	hint->setWordWrap(true);
-	hint->setStyleSheet("color: gray; font-size: 11px;");
-
-	auto *form = new QFormLayout();
-	form->addRow(ar("بت ريت الفيديو:"), spin);
-
-	auto *box = new QDialogButtonBox(&dlg);
-	QPushButton *ok = box->addButton(ar("تطبيق"), QDialogButtonBox::AcceptRole);
-	QPushButton *reset = box->addButton(ar("استعادة قيمة OBS"), QDialogButtonBox::ResetRole);
-	box->addButton(ar("إلغاء"), QDialogButtonBox::RejectRole);
-	ok->setDefault(true);
-
-	auto *lay = new QVBoxLayout(&dlg);
-	lay->addWidget(infoLbl);
-	lay->addLayout(form);
-	lay->addWidget(hint);
-	lay->addWidget(box);
-
-	bool clearOverride = false;
-	connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), &dlg,
-		[&clearOverride](int) { clearOverride = false; });
-	connect(reset, &QPushButton::clicked, &dlg, [&]() {
-		spin->setValue(obsProfileBitrate());
-		clearOverride = true; // بعد setValue حتى لا تلغيه إشارة valueChanged
-	});
-	connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-	connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-
-	if (dlg.exec() != QDialog::Accepted)
+	if (!mainWin)
 		return;
 
-	const int kbps = spin->value();
-	saveBitrateOverride(clearOverride ? 0 : kbps);
-	// الحالة قد تتغير أثناء ظهور النافذة (مثلاً انقطع البث)، لذلك applyLiveBitrate تتحقق منها
-	applyLiveBitrate(kbps);
+	if (auto *act = mainWin->findChild<QAction *>("action_Settings")) {
+		QMetaObject::invokeMethod(act, "trigger", Qt::QueuedConnection);
+		return;
+	}
+	if (auto *btn = mainWin->findChild<QPushButton *>("settingsButton"))
+		QMetaObject::invokeMethod(btn, "click", Qt::QueuedConnection);
+}
+
+// ===================== مراقبة إعدادات المخرج في OBS =====================
+// البت ريت فقط  -> يُطبَّق فوراً على المرمّز العامل
+// أي شيء آخر (المرمّز، preset، بروفايل، الصوت...) -> يحتاج إعادة تشغيل البث
+void PlayLinkDock::checkObsSettings()
+{
+	if (!running_ || !venc_ || askingRestart_ || restartPending_)
+		return;
+
+	ObsOutCfg now;
+	if (!readObsOutputConfig(now))
+		return;
+
+	const QString sig = now.signature();
+	if (sig == cur_.signature() || sig == ignoredSig_)
+		return;
+
+	// هل الفرق في البت ريت وحده؟
+	bool bitrateOnly = (now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit &&
+			    now.track == cur_.track);
+	int newBitrate = 0;
+	obs_data_t *a = obs_data_create_from_json(now.videoJson.constData());
+	obs_data_t *b = obs_data_create_from_json(cur_.videoJson.constData());
+	if (a && b) {
+		newBitrate = (int)obs_data_get_int(a, "bitrate");
+		obs_data_erase(a, "bitrate");
+		obs_data_erase(b, "bitrate");
+		if (bitrateOnly)
+			bitrateOnly = QByteArray(obs_data_get_json(a)) == QByteArray(obs_data_get_json(b));
+	} else {
+		bitrateOnly = false;
+	}
+	if (a)
+		obs_data_release(a);
+	if (b)
+		obs_data_release(b);
+
+	if (bitrateOnly && newBitrate > 0) {
+		cur_ = now;
+		applyLiveBitrate(newBitrate);
+		return;
+	}
+
+	if (AUTO_RESTART_ON_CHANGE || askRestart()) {
+		restartWithNewSettings();
+	} else {
+		ignoredSig_ = sig; // لا نسأل مرة ثانية عن نفس التغيير
+		pendingLabel_->setVisible(true);
+	}
+}
+
+bool PlayLinkDock::askRestart()
+{
+	askingRestart_ = true;
+
+	QWidget *parent = QApplication::activeModalWidget(); // نافذة إعدادات OBS إن كانت مفتوحة
+	if (!parent)
+		parent = static_cast<QWidget *>(obs_frontend_get_main_window());
+
+	QMessageBox box(parent ? parent : this);
+	box.setLayoutDirection(Qt::RightToLeft);
+	box.setIcon(QMessageBox::Question);
+	box.setWindowTitle(ar("تغيّرت إعدادات OBS"));
+	box.setText(ar("تغيّرت إعدادات المخرج في OBS (مثل المرمّز أو البروفايل أو الصوت)."));
+	box.setInformativeText(ar("لتطبيقها يجب إعادة تشغيل البث وسينقطع لثوانٍ قليلة. هل تريد إعادة التشغيل الآن؟"));
+	QPushButton *yes = box.addButton(ar("نعم، أعد التشغيل"), QMessageBox::AcceptRole);
+	QPushButton *later = box.addButton(ar("لاحقاً"), QMessageBox::RejectRole);
+	box.setDefaultButton(later);
+	box.setEscapeButton(later);
+	box.exec();
+
+	askingRestart_ = false;
+	return box.clickedButton() == yes && running_ && output_; // الحالة قد تتغير أثناء ظهور الرسالة
+}
+
+void PlayLinkDock::restartWithNewSettings()
+{
+	if (!running_ || !output_)
+		return;
+	restartPending_ = true;
+	ignoredSig_.clear();
+	pendingLabel_->setVisible(false);
+	setStatus(ar("الحالة: إعادة التشغيل بإعدادات OBS الجديدة..."), COL_WAIT, COL_WAIT);
+	toggleBtn_->setEnabled(false);
+	obs_output_stop(output_); // onOutputStopped يعيد الاتصال بعد نصف ثانية بإعدادات OBS الجديدة
 }
