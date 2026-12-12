@@ -27,6 +27,8 @@
 #include <QMessageBox>
 #include <QApplication>
 #include <QAction>
+#include <QListWidget>
+#include <QStackedWidget>
 #include <QStyle>
 
 #include <cstring>
@@ -50,12 +52,12 @@ static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
 static const bool AUTO_RESTART_ON_CHANGE = false; // true = يعيد تشغيل البث تلقائياً عند تغيّر إعدادات OBS بدون سؤال
-static const int GRAPH_N = 60;                    // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;             // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true;          // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;              // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -167,12 +169,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -750,9 +748,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -889,8 +889,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -1030,19 +1030,70 @@ void PlayLinkDock::applyLiveBitrate(int kbps)
 	blog(LOG_INFO, "[PlayLink] live video bitrate changed to %d kbps", kbps);
 }
 
-// زر الترس: يفتح نافذة إعدادات OBS (اذهب إلى تبويب المخرج). تعديلاتك تُلتقط وتُطبَّق على البث تلقائياً
+// يُبقي في نافذة إعدادات OBS تبويبي "المخرج" و"الفيديو" فقط ويخفي الباقي.
+// النافذة تُنشأ بعد لحظات من الضغط، لذلك نحاول عدة مرات حتى تظهر.
+static void trimSettingsDialog(int attempt)
+{
+	QWidget *dlg = nullptr;
+	for (QWidget *w : QApplication::topLevelWidgets()) {
+		if (w->isVisible() && QString::fromLatin1(w->metaObject()->className()) == "OBSBasicSettings") {
+			dlg = w;
+			break;
+		}
+	}
+	if (!dlg) {
+		if (attempt < 40)
+			QTimer::singleShot(50, [attempt]() { trimSettingsDialog(attempt + 1); });
+		return;
+	}
+
+	auto *list = dlg->findChild<QListWidget *>("listWidget");
+	auto *stack = dlg->findChild<QStackedWidget *>("settingsPages");
+	if (!list)
+		return;
+
+	// نحدد الصفحتين من أسماء صفحات OBS (لا تتأثر بلغة الواجهة)
+	int outRow = -1;
+	int vidRow = -1;
+	if (stack && stack->count() == list->count()) {
+		for (int i = 0; i < stack->count(); ++i) {
+			const QString n = stack->widget(i)->objectName();
+			if (n == "outputPage")
+				outRow = i;
+			else if (n == "videoPage")
+				vidRow = i;
+		}
+	}
+	// احتياط: ترتيب OBS 31 (عام، المظهر، بث، المخرج، الصوت، الفيديو، الاختصارات، الوصول، متقدم)
+	if ((outRow < 0 || vidRow < 0) && list->count() == 9) {
+		outRow = 3;
+		vidRow = 5;
+	}
+	if (outRow < 0 || vidRow < 0)
+		return; // لم نتعرف على النافذة: نتركها كما هي
+
+	for (int i = 0; i < list->count(); ++i)
+		list->item(i)->setHidden(i != outRow && i != vidRow);
+	list->setCurrentRow(outRow);
+}
+
+// زر الترس: يفتح نافذة إعدادات OBS بتبويبي المخرج والفيديو فقط. تعديلاتك تُلتقط وتُطبَّق على البث تلقائياً
 void PlayLinkDock::openSettings()
 {
 	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
 	if (!mainWin)
 		return;
 
+	bool opened = false;
 	if (auto *act = mainWin->findChild<QAction *>("action_Settings")) {
 		QMetaObject::invokeMethod(act, "trigger", Qt::QueuedConnection);
-		return;
-	}
-	if (auto *btn = mainWin->findChild<QPushButton *>("settingsButton"))
+		opened = true;
+	} else if (auto *btn = mainWin->findChild<QPushButton *>("settingsButton")) {
 		QMetaObject::invokeMethod(btn, "click", Qt::QueuedConnection);
+		opened = true;
+	}
+	if (opened)
+		QTimer::singleShot(50, []() { trimSettingsDialog(0); });
 }
 
 // ===================== مراقبة إعدادات المخرج في OBS =====================
@@ -1062,8 +1113,8 @@ void PlayLinkDock::checkObsSettings()
 		return;
 
 	// هل الفرق في البت ريت وحده؟
-	bool bitrateOnly =
-		(now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit && now.track == cur_.track);
+	bool bitrateOnly = (now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit &&
+			    now.track == cur_.track);
 	int newBitrate = 0;
 	obs_data_t *a = obs_data_create_from_json(now.videoJson.constData());
 	obs_data_t *b = obs_data_create_from_json(cur_.videoJson.constData());
