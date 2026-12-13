@@ -12,7 +12,6 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QGridLayout>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QDir>
@@ -60,12 +59,12 @@ static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
 static const bool AUTO_RESTART_ON_CHANGE = false; // true = يعيد تشغيل البث تلقائياً عند تغيّر إعدادات OBS بدون سؤال
-static const int GRAPH_N = 60;                    // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;             // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true;          // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;              // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -177,12 +176,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -519,6 +514,7 @@ static HICON imageToHicon(const QImage &src)
 }
 #endif
 
+
 // ===================== الواجهة =====================
 PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 {
@@ -579,19 +575,20 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 
 	// مؤشر الاتصال + مدة البث (+ المعدل اختيارياً)
 	statsRow_ = new QWidget(this);
-	auto *stats = new QGridLayout(statsRow_);
+	auto *stats = new QHBoxLayout(statsRow_);
 	stats->setContentsMargins(0, 0, 0, 0);
+	stats->setSpacing(18); // مسافة متوسطة بين الإشارة والمعدل والوقت
 	bars_ = new SignalBars(this);
 	timeLabel_ = new QLabel("00:00:00", this);
 	timeLabel_->setObjectName("timeLabel");
 	bitrateLabel_ = new QLabel(this);
 	bitrateLabel_->setObjectName("bitrateLabel");
 	bitrateLabel_->setVisible(SHOW_BITRATE);
-	stats->addWidget(bars_, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
-	stats->addWidget(bitrateLabel_, 0, 1, Qt::AlignCenter);
-	stats->addWidget(timeLabel_, 0, 2, Qt::AlignRight | Qt::AlignVCenter);
-	for (int c = 0; c < 3; ++c)
-		stats->setColumnStretch(c, 1); // أعمدة متساوية: المعدل في المنتصف تماماً
+	stats->addStretch();
+	stats->addWidget(bars_);
+	stats->addWidget(bitrateLabel_);
+	stats->addWidget(timeLabel_);
+	stats->addStretch();
 
 	// الصف يختفي عند الإيقاف ويحتفظ بمكانه حتى لا يقفز الرسم البياني للأعلى
 	QSizePolicy rowPolicy = statsRow_->sizePolicy();
@@ -844,9 +841,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -987,8 +986,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -1161,8 +1160,8 @@ void PlayLinkDock::checkObsSettings()
 		return;
 
 	// هل الفرق في البت ريت وحده؟
-	bool bitrateOnly =
-		(now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit && now.track == cur_.track);
+	bool bitrateOnly = (now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit &&
+			    now.track == cur_.track);
 	int newBitrate = 0;
 	obs_data_t *a = obs_data_create_from_json(now.videoJson.constData());
 	obs_data_t *b = obs_data_create_from_json(cur_.videoJson.constData());
