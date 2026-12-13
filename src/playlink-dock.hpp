@@ -69,6 +69,7 @@ private:
 	bool askRestart();                 // رسالة: إعادة تشغيل البث لتطبيق الإعدادات؟
 	void restartWithNewSettings();
 	void setLiveIcon(bool on); // علامة البث الحمراء على أيقونة OBS في شريط المهام
+	void setTaskbarOverlay(bool on); // شارة حمراء فوق زر OBS في شريط مهام ويندوز
 
 	static void sigStart(void *param, calldata_t *cd);
 	static void sigStop(void *param, calldata_t *cd);
@@ -111,7 +112,11 @@ private:
 	// علامة البث على أيقونة شريط المهام
 	QIcon origIcon_;
 	QIcon liveIcon_;
+	QIcon origTrayIcon_; // أيقونة منطقة الإشعارات الأصلية
+	QIcon liveTrayIcon_; // نفسها مع العلامة الحمراء
 	bool liveIconSet_ = false;
+	void *overlayIcon_ = nullptr; // HICON للشارة (ويندوز فقط)
+	bool overlayOn_ = false;
 	int lastTotal_ = 0;   // آخر عدد إطارات
 	int lastDropped_ = 0; // آخر عدد إطارات مفقودة
 	double kbpsHist_[4] = {0, 0, 0, 0};

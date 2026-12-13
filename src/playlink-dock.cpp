@@ -27,11 +27,18 @@
 #include <QMessageBox>
 #include <QApplication>
 #include <QAction>
-#include <QListWidget>
-#include <QStackedWidget>
+#include <QSystemTrayIcon>
 #include <QStyle>
 
 #include <cstring>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 // ===== ألوان الواجهة =====
 static const char *COL_LIVE_TEXT = "#00e676"; // نص "متصل بالسيرفر" - أخضر
@@ -52,12 +59,12 @@ static const double DROP_BAD_PCT = 5.0;
 
 // ===== الرسم البياني وإعادة الاتصال وتمييز السبب =====
 static const bool AUTO_RESTART_ON_CHANGE = false; // true = يعيد تشغيل البث تلقائياً عند تغيّر إعدادات OBS بدون سؤال
-static const int GRAPH_N = 60;                    // عدد الثواني في الرسم البياني
-static const int DEVICE_HOLD_SEC = 5;             // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
-static const bool AUTO_RECONNECT = true;          // إعادة الاتصال تلقائياً عند الانقطاع
-static const int RECONNECT_MAX = 10;              // أقصى عدد محاولات
+static const int GRAPH_N = 60;               // عدد الثواني في الرسم البياني
+static const int DEVICE_HOLD_SEC = 5;        // مدة بقاء الحكم "الجهاز مثقل" بعد آخر تأخر
+static const bool AUTO_RECONNECT = true;     // إعادة الاتصال تلقائياً عند الانقطاع
+static const int RECONNECT_MAX = 10;         // أقصى عدد محاولات
 static const int RECONNECT_MAX_DELAY_SEC = 30;
-static const int RECONNECT_STABLE_SEC = 30; // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
+static const int RECONNECT_STABLE_SEC = 30;  // إن بقي الاتصال هذه المدة تُصفَّر المحاولات
 
 static inline QString ar(const char *s)
 {
@@ -169,12 +176,8 @@ protected:
 		const int c = kbps_.size();
 		const double pad = 3.0;
 		const double step = r.width() / double(GRAPH_N - 1);
-		auto X = [&](int i) {
-			return r.right() - (c - 1 - i) * step;
-		};
-		auto Y = [&](double v) {
-			return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad);
-		};
+		auto X = [&](int i) { return r.right() - (c - 1 - i) * step; };
+		auto Y = [&](double v) { return r.bottom() - pad - (qMin(v, maxV) / maxV) * (r.height() - 2 * pad); };
 
 		// أعمدة حمراء = إطارات مفقودة في تلك الثانية
 		for (int i = 0; i < c; ++i) {
@@ -459,6 +462,59 @@ static QIcon makeLiveIcon(const QIcon &base)
 	return out;
 }
 
+#ifdef _WIN32
+// دائرة حمراء بحدّ أبيض تُعرض كشارة (Overlay) على زر OBS في شريط المهام
+static QImage makeBadgeImage()
+{
+	QImage img(32, 32, QImage::Format_ARGB32);
+	img.fill(Qt::transparent);
+	QPainter p(&img);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(QPen(QColor(255, 255, 255), 3));
+	p.setBrush(QColor("#e53935"));
+	p.drawEllipse(QRectF(3, 3, 26, 26));
+	p.end();
+	return img;
+}
+
+// QImage -> HICON (Qt6 لا يوفّر QtWin::toHICON)
+static HICON imageToHicon(const QImage &src)
+{
+	const QImage img = src.convertToFormat(QImage::Format_ARGB32);
+
+	BITMAPV5HEADER bi = {};
+	bi.bV5Size = sizeof(bi);
+	bi.bV5Width = img.width();
+	bi.bV5Height = -img.height(); // من الأعلى للأسفل
+	bi.bV5Planes = 1;
+	bi.bV5BitCount = 32;
+	bi.bV5Compression = BI_BITFIELDS;
+	bi.bV5RedMask = 0x00FF0000;
+	bi.bV5GreenMask = 0x0000FF00;
+	bi.bV5BlueMask = 0x000000FF;
+	bi.bV5AlphaMask = 0xFF000000;
+
+	void *bits = nullptr;
+	HDC dc = GetDC(nullptr);
+	HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO *>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+	ReleaseDC(nullptr, dc);
+	if (!color || !bits)
+		return nullptr;
+	std::memcpy(bits, img.constBits(), (size_t)img.sizeInBytes());
+
+	HBITMAP mask = CreateBitmap(img.width(), img.height(), 1, 1, nullptr);
+	ICONINFO ii = {};
+	ii.fIcon = TRUE;
+	ii.hbmColor = color;
+	ii.hbmMask = mask;
+	HICON icon = CreateIconIndirect(&ii);
+	DeleteObject(color);
+	DeleteObject(mask);
+	return icon;
+}
+#endif
+
+
 // ===================== الواجهة =====================
 PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 {
@@ -500,7 +556,7 @@ PlayLinkDock::PlayLinkDock(QWidget *parent) : QWidget(parent)
 	gearBtn_ = new QPushButton(QString::fromUtf8("⚙"), this);
 	gearBtn_->setObjectName("gearBtn");
 	gearBtn_->setCursor(Qt::PointingHandCursor);
-	gearBtn_->setToolTip(ar("فتح إعدادات OBS (المخرج)"));
+	gearBtn_->setToolTip(ar("إعدادات OBS"));
 
 	auto *btnRow = new QHBoxLayout();
 	btnRow->setSpacing(6);
@@ -777,9 +833,11 @@ void PlayLinkDock::scheduleReconnect()
 	const int delay = qMin(RECONNECT_MAX_DELAY_SEC, 2 << (reconnectAttempt_ - 1)); // 2,4,8,16,30...
 	reconnecting_ = true;
 	setUiRunning(true); // زر الإيقاف يبقى فعالاً لإلغاء المحاولات
-	setStatus(
-		ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)").arg(delay).arg(reconnectAttempt_).arg(RECONNECT_MAX),
-		COL_WAIT, COL_WAIT);
+	setStatus(ar("الحالة: إعادة الاتصال خلال %1ث (محاولة %2/%3)")
+			  .arg(delay)
+			  .arg(reconnectAttempt_)
+			  .arg(RECONNECT_MAX),
+		  COL_WAIT, COL_WAIT);
 	reconnectTimer_->start(delay * 1000);
 }
 
@@ -918,8 +976,8 @@ void PlayLinkDock::updateStats()
 	if (level > 0) {
 		causeLabel_->setText(devTicksLeft_ > 0 ? ar("السبب: الجهاز مثقل (تأخر الرندر/الترميز)، خفّض الإعدادات")
 						       : ar("السبب: الشبكة لا تستوعب البث"));
-		causeLabel_->setStyleSheet(
-			QString("color:%1; font-size:11px; font-weight:bold;").arg(level == 2 ? "#ff5252" : "#ffca28"));
+		causeLabel_->setStyleSheet(QString("color:%1; font-size:11px; font-weight:bold;")
+						   .arg(level == 2 ? "#ff5252" : "#ffca28"));
 		causeLabel_->setVisible(true);
 	} else {
 		causeLabel_->setVisible(false);
@@ -1061,70 +1119,18 @@ void PlayLinkDock::applyLiveBitrate(int kbps)
 	blog(LOG_INFO, "[PlayLink] live video bitrate changed to %d kbps", kbps);
 }
 
-// يُبقي في نافذة إعدادات OBS تبويبي "المخرج" و"الفيديو" فقط ويخفي الباقي.
-// النافذة تُنشأ بعد لحظات من الضغط، لذلك نحاول عدة مرات حتى تظهر.
-static void trimSettingsDialog(int attempt)
-{
-	QWidget *dlg = nullptr;
-	for (QWidget *w : QApplication::topLevelWidgets()) {
-		if (w->isVisible() && QString::fromLatin1(w->metaObject()->className()) == "OBSBasicSettings") {
-			dlg = w;
-			break;
-		}
-	}
-	if (!dlg) {
-		if (attempt < 40)
-			QTimer::singleShot(50, [attempt]() { trimSettingsDialog(attempt + 1); });
-		return;
-	}
-
-	auto *list = dlg->findChild<QListWidget *>("listWidget");
-	auto *stack = dlg->findChild<QStackedWidget *>("settingsPages");
-	if (!list)
-		return;
-
-	// نحدد الصفحتين من أسماء صفحات OBS (لا تتأثر بلغة الواجهة)
-	int outRow = -1;
-	int vidRow = -1;
-	if (stack && stack->count() == list->count()) {
-		for (int i = 0; i < stack->count(); ++i) {
-			const QString n = stack->widget(i)->objectName();
-			if (n == "outputPage")
-				outRow = i;
-			else if (n == "videoPage")
-				vidRow = i;
-		}
-	}
-	// احتياط: ترتيب OBS 31 (عام، المظهر، بث، المخرج، الصوت، الفيديو، الاختصارات، الوصول، متقدم)
-	if ((outRow < 0 || vidRow < 0) && list->count() == 9) {
-		outRow = 3;
-		vidRow = 5;
-	}
-	if (outRow < 0 || vidRow < 0)
-		return; // لم نتعرف على النافذة: نتركها كما هي
-
-	for (int i = 0; i < list->count(); ++i)
-		list->item(i)->setHidden(i != outRow && i != vidRow);
-	list->setCurrentRow(outRow);
-}
-
-// زر الترس: يفتح نافذة إعدادات OBS بتبويبي المخرج والفيديو فقط. تعديلاتك تُلتقط وتُطبَّق على البث تلقائياً
+// زر الترس: يفتح نافذة إعدادات OBS الأصلية كاملة. تعديلاتك تُلتقط وتُطبَّق على البث تلقائياً
 void PlayLinkDock::openSettings()
 {
 	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
 	if (!mainWin)
 		return;
 
-	bool opened = false;
 	if (auto *act = mainWin->findChild<QAction *>("action_Settings")) {
 		QMetaObject::invokeMethod(act, "trigger", Qt::QueuedConnection);
-		opened = true;
 	} else if (auto *btn = mainWin->findChild<QPushButton *>("settingsButton")) {
 		QMetaObject::invokeMethod(btn, "click", Qt::QueuedConnection);
-		opened = true;
 	}
-	if (opened)
-		QTimer::singleShot(50, []() { trimSettingsDialog(0); });
 }
 
 // ===================== مراقبة إعدادات المخرج في OBS =====================
@@ -1144,8 +1150,8 @@ void PlayLinkDock::checkObsSettings()
 		return;
 
 	// هل الفرق في البت ريت وحده؟
-	bool bitrateOnly =
-		(now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit && now.track == cur_.track);
+	bool bitrateOnly = (now.vid == cur_.vid && now.aid == cur_.aid && now.abit == cur_.abit &&
+			    now.track == cur_.track);
 	int newBitrate = 0;
 	obs_data_t *a = obs_data_create_from_json(now.videoJson.constData());
 	obs_data_t *b = obs_data_create_from_json(cur_.videoJson.constData());
@@ -1214,17 +1220,58 @@ void PlayLinkDock::restartWithNewSettings()
 }
 
 // ===================== علامة البث الحمراء على أيقونة OBS في شريط المهام =====================
-void PlayLinkDock::setLiveIcon(bool on)
+// شارة حمراء فوق أيقونة OBS في شريط مهام ويندوز (تعمل مع الأيقونة المثبّتة أيضاً)
+void PlayLinkDock::setTaskbarOverlay(bool on)
 {
+#ifdef _WIN32
+	if (on == overlayOn_)
+		return;
 	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
 	if (!mainWin)
 		return;
 
+	ITaskbarList3 *tbl = nullptr;
+	if (FAILED(CoCreateInstance(__uuidof(TaskbarList), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&tbl))) || !tbl)
+		return;
+
+	HWND hwnd = reinterpret_cast<HWND>(mainWin->winId());
+	if (SUCCEEDED(tbl->HrInit())) {
+		if (on) {
+			if (!overlayIcon_)
+				overlayIcon_ = imageToHicon(makeBadgeImage());
+			HICON badge = static_cast<HICON>(overlayIcon_);
+			if (badge && SUCCEEDED(tbl->SetOverlayIcon(hwnd, badge, L"PlayLink")))
+				overlayOn_ = true;
+		} else {
+			tbl->SetOverlayIcon(hwnd, nullptr, nullptr);
+			overlayOn_ = false;
+			if (overlayIcon_) {
+				DestroyIcon(static_cast<HICON>(overlayIcon_));
+				overlayIcon_ = nullptr;
+			}
+		}
+	}
+	tbl->Release();
+#else
+	Q_UNUSED(on);
+#endif
+}
+
+void PlayLinkDock::setLiveIcon(bool on)
+{
+	auto *mainWin = static_cast<QWidget *>(obs_frontend_get_main_window());
+	auto *tray = static_cast<QSystemTrayIcon *>(obs_frontend_get_system_tray());
+	if (!mainWin)
+		return;
+
 	if (on) {
+		setTaskbarOverlay(true); // شارة حمراء على زر OBS في شريط المهام (مرة واحدة)
 		if (liveIconSet_) {
 			// OBS قد يستبدل أيقونته (مثلاً عند انتهاء تسجيل)، فنعيد أيقونتنا إن تغيّرت
 			if (mainWin->windowIcon().cacheKey() != liveIcon_.cacheKey())
 				mainWin->setWindowIcon(liveIcon_);
+			if (tray && !liveTrayIcon_.isNull() && tray->icon().cacheKey() != liveTrayIcon_.cacheKey())
+				tray->setIcon(liveTrayIcon_);
 			return;
 		}
 		// إن كان OBS نفسه يبث أو يسجّل فأيقونته حمراء أصلاً
@@ -1236,14 +1283,27 @@ void PlayLinkDock::setLiveIcon(bool on)
 		if (liveIcon_.isNull())
 			return;
 		mainWin->setWindowIcon(liveIcon_);
+
+		if (tray && !tray->icon().isNull()) {
+			origTrayIcon_ = tray->icon();
+			liveTrayIcon_ = makeLiveIcon(origTrayIcon_);
+			if (!liveTrayIcon_.isNull())
+				tray->setIcon(liveTrayIcon_);
+		}
 		liveIconSet_ = true;
 		return;
 	}
 
+	setTaskbarOverlay(false);
 	if (!liveIconSet_)
 		return;
 	liveIconSet_ = false;
 	// لا نلمس الأيقونة إن كان OBS نفسه يبث أو يسجّل الآن
-	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active())
+	if (!obs_frontend_streaming_active() && !obs_frontend_recording_active()) {
 		mainWin->setWindowIcon(origIcon_);
+		if (tray && !origTrayIcon_.isNull())
+			tray->setIcon(origTrayIcon_);
+	}
+	liveTrayIcon_ = QIcon();
+	origTrayIcon_ = QIcon();
 }
