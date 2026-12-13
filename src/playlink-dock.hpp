@@ -86,7 +86,8 @@ private:
 	QPushButton *gearBtn_ = nullptr;   // زر الترس: يفتح إعدادات OBS
 	QLabel *pendingLabel_ = nullptr;   // تنبيه: إعدادات OBS تغيّرت وتنتظر إعادة التشغيل
 	LinkGraph *graph_ = nullptr;
-	QWidget *liveGroup_ = nullptr; // مؤشر الإشارة + العداد + الرسم البياني
+	QWidget *liveGroup_ = nullptr; // صف الإحصائيات + الرسم البياني
+	QWidget *statsRow_ = nullptr;  // الإشارة + المعدل + الوقت (يختفي فور الإيقاف)
 
 	SignalBars *bars_ = nullptr;
 	QLabel *timeLabel_ = nullptr;
